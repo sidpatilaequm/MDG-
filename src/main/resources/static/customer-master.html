@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer master</title>
+<style>
+/* Layout: customer list on the left, the chosen customer's SAP business partner data on the right, in three tabs. */
+:root{--bg:#f3f5f7;--panel:#fff;--sunk:#f7f9fa;--line:#d5dbe1;--ink:#16202b;--muted:#5b6876;--accent:#0b5cad;--accent-ink:#fff;--accent-soft:#e3eefb;
+  --ok:#17693a;--ok-soft:#e1f3e7;--bad:#b3261e;--bad-soft:#fbe6e4;--warn:#8a5a00;--warn-soft:#fbefd2;--mono:ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select{font:inherit;color:inherit}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:0}h3{font-size:14px;margin:0}
+.top{display:flex;align-items:center;gap:12px;padding:10px 16px;background:#12263a;color:#fff;flex-wrap:wrap}
+.top .sp{flex:1}.top button{background:transparent;border:1px solid #56697c;color:#fff;border-radius:5px;padding:5px 12px;cursor:pointer}
+.top button.on{background:#fff;color:#12263a;border-color:#fff}
+.wrap{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;padding:14px;max-width:1500px;margin:0 auto}
+@media (max-width:900px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:7px;min-width:0}
+.card .hd{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.card .bd{padding:14px}
+.inp{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:5px;background:#fff}
+.inp:focus,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.btn{padding:7px 14px;border-radius:5px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:600}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}.btn.danger{color:var(--bad)}
+.btn:disabled{opacity:.5;cursor:not-allowed}.btn.sm{padding:4px 10px;font-size:13px}
+.list{max-height:calc(100vh - 190px);overflow:auto}
+.cust{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;padding:10px 14px;cursor:pointer}
+.cust:hover{background:var(--sunk)}.cust.on{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.cust b{display:block}.cust small{color:var(--muted)}
+.badge{display:inline-block;font-size:11.5px;font-weight:700;padding:1px 8px;border-radius:10px;background:var(--sunk);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.badge.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}.badge.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tab{border:1px solid var(--line);border-bottom:0;border-radius:6px 6px 0 0;background:var(--sunk);padding:8px 14px;cursor:pointer;font-weight:600;color:var(--muted)}
+.tab[aria-selected=true]{background:var(--panel);color:var(--ink);margin-bottom:-1px;border-bottom:1px solid var(--panel)}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.bar .sp{flex:1}
+details.grp{border:1px solid var(--line);border-radius:6px;margin-bottom:10px}
+details.grp>summary{padding:9px 12px;cursor:pointer;font-weight:700;display:flex;gap:10px;align-items:center;background:var(--sunk);border-radius:6px}
+details.grp[open]>summary{border-bottom:1px solid var(--line);border-radius:6px 6px 0 0}
+details.grp>summary small{font-weight:500;color:var(--muted)}
+details.grp.key>summary{background:var(--accent-soft)}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px 14px;padding:12px}
+.fld{display:flex;flex-direction:column;gap:3px;min-width:0}
+.fld label{font-weight:600;font-size:13px}.fld .tech{font:11px var(--mono);color:var(--muted)}
+.fld.chk{flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap}.fld.chk input{width:16px;height:16px;margin:0}
+.fld .hint{font-size:11.5px;color:var(--warn)}
+.note{padding:9px 12px;border-radius:6px;background:var(--sunk);border:1px solid var(--line);margin:0 0 12px}
+.note.bad{background:var(--bad-soft);border-color:transparent;color:var(--bad)}.note.ok{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.note.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--sunk)}
+.mono{font-family:var(--mono);font-size:12.5px}.mut{color:var(--muted)}.scroll{overflow-x:auto}
+.login{max-width:380px;margin:9vh auto;padding:22px}.login .inp{margin:4px 0 12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.empty{padding:26px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// One page, no build step. It talks to /api/customer-master and /api/sap-lookups with the sign-in token.
+const $ = (sel, el = document) => el.querySelector(sel)
+const h = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v)
+    else if (v === true) e.setAttribute(k, '')
+    else if (v !== false && v != null) e.setAttribute(k, v)
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)))
+  return e
+}
+const SECTION = { GENERAL: 'General data', COMPANY_CODE: 'Company codes', SALES_AREA: 'Sales areas' }
+const S = {
+  token: null, user: null, view: 'customers', catalog: null, customers: [], q: '', companyId: null, profile: null,
+  tab: 'SALES_AREA', form: null, editing: null, find: '', onlyFilled: false, msg: null, tables: null, uploadResult: null, open: {},
+}
+try { S.token = sessionStorage.getItem('mdg.token'); S.user = sessionStorage.getItem('mdg.user') } catch (e) { /* stays in memory */ }
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) }
+  if (S.token) headers.Authorization = 'Bearer ' + S.token
+  if (opts.json !== undefined) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json) }
+  let res
+  try { res = await fetch(path, { method: opts.method || 'GET', headers, body: opts.body }) }
+  catch (e) { throw new Error('The server could not be reached. Check your connection.') }
+  if (res.status === 401 || res.status === 403) {
+    if (path.includes('/login')) throw new Error('E-mail or password is incorrect.')
+    if (res.status === 401) { signOut('Your session has ended. Sign in again.'); throw new Error('Sign in again.') }
+    throw new Error(path.includes('/upload') ? 'Only the super admin can upload SAP tables.' : 'This was refused. Your session may have ended: sign out and sign in again.')
+  }
+  if (opts.blob) { if (!res.ok) throw new Error('The file could not be downloaded.'); return res.blob() }
+  let body = {}
+  try { body = await res.json() } catch (e) { /* no JSON */ }
+  if (!res.ok) throw new Error(body.message || body.statusMsg || 'Something went wrong. Try again.')
+  // MDG answers 200 with a status inside: "200" is success, anything else carries the reason in statusMsg.
+  if (body.status && body.status !== '200') { const err = new Error(body.statusMsg || 'Something went wrong.'); err.data = body.data; throw err }
+  return body.data !== undefined && body.status ? body.data : body
+}
+function signOut(text) {
+  S.token = null; S.user = null; S.profile = null; S.companyId = null
+  try { sessionStorage.removeItem('mdg.token'); sessionStorage.removeItem('mdg.user') } catch (e) { /* nothing stored */ }
+  S.msg = text ? { bad: true, text } : null; render()
+}
+const say = (text, bad) => { S.msg = { text, bad: !!bad }; render() }
+
+// ---------------------------------------------------------------- data
+async function start() {
+  try {
+    S.catalog = await api('/api/customer-master/fields')
+    S.customers = (await api('/api/customer-master/customers')).customers || []
+  } catch (e) { if (S.token) S.msg = { bad: true, text: e.message } }
+  render()
+}
+async function openCustomer(id) {
+  S.companyId = id; S.editing = null; S.form = null; S.msg = null
+  try { S.profile = await api('/api/customer-master/' + id); if (S.tab === 'GENERAL') S.form = { ...S.profile.general } }
+  catch (e) { S.profile = null; S.msg = { bad: true, text: e.message } }
+  render()
+}
+const fieldsOf = (section) => (S.catalog?.sections?.[section] || [])
+const lookupType = (key) => (S.catalog?.lookupTypes || []).find((t) => t.key === key)
+// Values of a check table that fit what is already chosen: a sales office of this sales area, a sales group of this office.
+function lookupValues(f, form) {
+  const all = S.catalog?.lookups?.[f.lookup] || []
+  const t = lookupType(f.lookup)
+  if (!t || !t.parentField) return dedupe(all)
+  const parent = t.parentField === '@SALES_AREA' ? (form.VKORG && form.VTWEG && form.SPART ? [form.VKORG, form.VTWEG, form.SPART].join('/') : '') : (form[t.parentField] || '')
+  return dedupe(all.filter((v) => !v.parentCode || !parent || v.parentCode === parent.toUpperCase()))
+}
+const dedupe = (rows) => { const seen = new Set(); return rows.filter((r) => !seen.has(r.code) && seen.add(r.code)) }
+const areaName = (a) => `${a.salesOrg} / ${a.distributionChannel} / ${a.division}  ·  ${[a.salesOrgName, a.distributionChannelName, a.divisionName].filter(Boolean).join(', ')}`
+
+// ---------------------------------------------------------------- form pieces
+function fieldInput(f, form, locked) {
+  const id = 'f-' + f.key
+  const set = (v) => { if (v === '' || v == null) delete form[f.key]; else form[f.key] = v }
+  const tech = h('span', { class: 'tech' }, `${f.sapTable}-${f.key.replace(/^(KNVK_|KNB5_)/, '')}`)
+  if (f.type === 'flag') {
+    return h('div', { class: 'fld chk' }, h('input', { type: 'checkbox', id, checked: form[f.key] === 'X', disabled: locked, onchange: (e) => set(e.target.checked ? 'X' : '') }), h('label', { for: id }, f.label), tech)
+  }
+  let input, hint = null
+  const options = f.type === 'select' ? f.options.split('|').map((o) => ({ code: o.split('=')[0], description: o.split('=')[1] })) : f.type === 'lookup' ? lookupValues(f, form) : null
+  const tableLoaded = f.type !== 'lookup' || (S.catalog?.lookups?.[f.lookup] || []).length > 0
+  if (options && tableLoaded) {
+    const cur = form[f.key] || ''
+    input = h('select', { class: 'inp', id, disabled: locked, onchange: (e) => { set(e.target.value); if (isParentField(f.key)) render() } },
+      h('option', { value: '' }, ''), options.map((o) => h('option', { value: o.code, selected: o.code === cur }, `${o.code}  ${o.description || ''}`)),
+      cur && !options.some((o) => o.code === cur) ? h('option', { value: cur, selected: true }, `${cur}  (not valid here)`) : null)
+  } else {
+    input = h('input', { class: 'inp', id, value: form[f.key] || '', disabled: locked, maxlength: f.type === 'date' ? null : f.maxLength,
+      type: f.type === 'date' ? 'date' : 'text', inputmode: f.type === 'number' ? 'decimal' : null, oninput: (e) => set(e.target.value) })
+    if (f.type === 'lookup') hint = h('span', { class: 'hint' }, `SAP table ${lookupType(f.lookup)?.sapTable || ''} is not uploaded yet: type the code`)
+  }
+  return h('div', { class: 'fld' }, h('label', { for: id }, f.label), input, tech, hint)
+}
+const isParentField = (key) => (S.catalog?.lookupTypes || []).some((t) => t.parentField === key)
+
+function fieldGroups(section, form, skip = []) {
+  const find = S.find.trim().toLowerCase()
+  const groups = new Map()
+  for (const f of fieldsOf(section)) {
+    if (skip.includes(f.key)) continue
+    if (find && !`${f.label} ${f.key} ${f.sapTable} ${f.group}`.toLowerCase().includes(find)) continue
+    if (S.onlyFilled && !form[f.key]) continue
+    if (!groups.has(f.group)) groups.set(f.group, [])
+    groups.get(f.group).push(f)
+  }
+  if (!groups.size) return [h('div', { class: 'empty' }, find ? `No field matches "${S.find}".` : 'No field is filled yet.')]
+  return [...groups].map(([name, fs], i) => {
+    const key = section + '/' + name
+    const isOpen = find || S.onlyFilled ? true : (S.open[key] ?? (i === 0 || name === 'Additional data'))
+    const filled = fieldsOf(section).filter((f) => f.group === name && form[f.key]).length
+    const d = h('details', { class: 'grp' + (name === 'Additional data' ? ' key' : ''), open: isOpen },
+      h('summary', {}, name, h('small', {}, `${filled} of ${fieldsOf(section).filter((f) => f.group === name).length} filled`)),
+      h('div', { class: 'fields' }, fs.map((f) => fieldInput(f, form))))
+    d.addEventListener('toggle', () => { S.open[key] = d.open })
+    return d
+  })
+}
+function tools() {
+  return h('div', { class: 'bar' },
+    h('input', { class: 'inp', style: 'max-width:300px', placeholder: 'Find a field by name or SAP field', value: S.find, 'aria-label': 'Find a field',
+      oninput: (e) => { S.find = e.target.value; const pos = e.target.selectionStart; render(); const n = $('[aria-label="Find a field"]'); n.focus(); n.setSelectionRange(pos, pos) } }),
+    h('label', {}, h('input', { type: 'checkbox', checked: S.onlyFilled, onchange: (e) => { S.onlyFilled = e.target.checked; render() } }), ' Show only filled fields'),
+    h('span', { class: 'sp' }), h('span', { class: 'mut' }, 'Every field is optional.'))
+}
+
+// ---------------------------------------------------------------- tabs
+function generalTab() {
+  if (!S.form) S.form = { ...S.profile.general }
+  const save = async () => {
+    try { S.profile = await api(`/api/customer-master/${S.companyId}/general`, { method: 'POST', json: S.form }); S.form = { ...S.profile.general }; await refreshList(); say('General data saved.') }
+    catch (e) { say(e.message, true) }
+  }
+  return [!S.profile.generalSaved && h('p', { class: 'note warn' }, 'Not saved yet. The values shown come from the customer\'s registration; check them and save.'),
+    tools(), fieldGroups('GENERAL', S.form), h('div', { class: 'bar' }, h('span', { class: 'sp' }), h('button', { class: 'btn pri', onclick: save }, 'Save general data'))]
+}
+function rowsTab(section) {
+  const isArea = section === 'SALES_AREA'
+  const rows = isArea ? S.profile.salesAreas : S.profile.companyCodes
+  const url = `/api/customer-master/${S.companyId}/${isArea ? 'sales-area' : 'company-code'}`
+  if (S.editing) return editor(section, url)
+  const add = () => { S.form = { ...(isArea ? S.profile.suggested.salesArea : S.profile.suggested.companyCode) }; S.editing = 'new'; S.find = ''; render() }
+  const edit = (r) => { S.form = { ...r }; S.editing = r._id; S.find = ''; render() }
+  const remove = async (r) => {
+    const name = isArea ? `sales area ${r.VKORG}/${r.VTWEG}/${r.SPART}` : `company code ${r.BUKRS}`
+    if (!window.confirm(`Remove ${name} from this customer? Its data here is deleted.`)) return
+    try { S.profile = await api(`${url}/${r._id}`, { method: 'DELETE' }); await refreshList(); say(`Removed ${name}.`) } catch (e) { say(e.message, true) }
+  }
+  const head = isArea ? ['Sales area', 'Sales district', 'Customer group', 'Sales office', 'Sales group', 'Customer groups 1 to 5', 'Other fields', ''] : ['Company code', 'Reconciliation account', 'Terms of payment', 'Other fields', '']
+  const body = rows.map((r) => {
+    const others = Object.keys(r).filter((k) => !k.startsWith('_') && !['VKORG', 'VTWEG', 'SPART', 'BZIRK', 'KDGRP', 'VKBUR', 'VKGRP', 'KVGR1', 'KVGR2', 'KVGR3', 'KVGR4', 'KVGR5', 'BUKRS', 'AKONT', 'ZTERM'].includes(k)).length
+    const acts = h('td', { style: 'white-space:nowrap;text-align:right' }, h('button', { class: 'btn sm', onclick: () => edit(r) }, 'Open'), ' ', h('button', { class: 'btn sm danger', onclick: () => remove(r) }, 'Remove'))
+    return isArea
+      ? h('tr', {}, h('td', { class: 'mono' }, `${r.VKORG} / ${r.VTWEG} / ${r.SPART}`), h('td', {}, code('SALES_DISTRICT', r.BZIRK)), h('td', {}, code('CUSTOMER_GROUP', r.KDGRP)),
+        h('td', {}, code('SALES_OFFICE', r.VKBUR)), h('td', {}, code('SALES_GROUP', r.VKGRP)),
+        h('td', {}, h('span', { class: 'chips' }, [1, 2, 3, 4, 5].map((n) => r['KVGR' + n] ? h('span', { class: 'badge' }, `${n}: ${r['KVGR' + n]}`) : null))), h('td', {}, others + ' filled'), acts)
+      : h('tr', {}, h('td', { class: 'mono' }, code('COMPANY_CODE', r.BUKRS)), h('td', {}, r.AKONT || ''), h('td', {}, code('PAYMENT_TERMS', r.ZTERM)), h('td', {}, others + ' filled'), acts)
+  })
+  return [h('div', { class: 'bar' }, h('span', { class: 'mut' }, isArea ? 'One entry per sales area the customer buys through. Open one to see its additional data.' : 'One entry per company code the customer has an account in.'),
+    h('span', { class: 'sp' }), h('button', { class: 'btn pri', onclick: add }, isArea ? 'Add sales area' : 'Add company code')),
+  rows.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, head.map((x) => h('th', {}, x)))), h('tbody', {}, body)))
+    : h('div', { class: 'empty' }, isArea ? 'This customer has no sales area yet.' : 'This customer has no company code yet.')]
+}
+function code(type, value) {
+  if (!value) return h('span', { class: 'mut' }, 'Not set')
+  const v = (S.catalog?.lookups?.[type] || []).find((x) => x.code === value)
+  return h('span', {}, h('span', { class: 'mono' }, value), v?.description ? ' ' + v.description : '')
+}
+function editor(section, url) {
+  const isArea = section === 'SALES_AREA', isNew = S.editing === 'new', f = S.form
+  const areas = S.catalog.salesAreas || []
+  const save = async () => {
+    try { S.profile = await api(url, { method: 'POST', json: f }); S.editing = null; S.form = null; await refreshList(); say(isArea ? 'Sales area saved.' : 'Company code saved.') }
+    catch (e) { say(e.message, true) }
+  }
+  const propose = async () => {
+    try {
+      const r = await api(url + '/propose-groups', { method: 'POST', json: f })
+      const got = Object.entries(r.proposed || {}).filter(([k, v]) => v && !f[k])
+      got.forEach(([k, v]) => { f[k] = v })
+      say(!r.rulesAvailable ? 'No rules for customer groups 1 to 5 are set up in the portal yet. Fill them by hand.' : got.length ? `Proposed ${got.map(([k]) => k).join(', ')}.` : 'The rules propose nothing more for this sales area.', !r.rulesAvailable)
+    } catch (e) { say(e.message, true) }
+  }
+  let keyPart
+  if (isArea) {
+    const cur = f.VKORG ? [f.VKORG, f.VTWEG, f.SPART].join('/') : ''
+    keyPart = areas.length
+      ? h('div', { class: 'fld', style: 'max-width:640px' }, h('label', { for: 'area' }, 'Sales area'),
+        h('select', { class: 'inp', id: 'area', disabled: !isNew, onchange: (e) => { const [a, b, c] = e.target.value.split('/'); f.VKORG = a; f.VTWEG = b; f.SPART = c; if (!e.target.value) { delete f.VKORG; delete f.VTWEG; delete f.SPART } render() } },
+          h('option', { value: '' }, 'Choose a sales area'), areas.map((a) => { const k = [a.salesOrg, a.distributionChannel, a.division].join('/'); return h('option', { value: k, selected: k === cur }, areaName(a)) })),
+        h('span', { class: 'tech' }, 'KNVV-VKORG / VTWEG / SPART'))
+      : h('div', {}, h('p', { class: 'note warn' }, 'Sales areas are not uploaded from SAP yet (SAP tables, sheet SalesAreas): type the three codes.'),
+        h('div', { class: 'fields', style: 'padding:0;max-width:640px' }, fieldsOf(section).filter((x) => ['VKORG', 'VTWEG', 'SPART'].includes(x.key)).map((x) => fieldInput(x, f, !isNew))))
+  } else {
+    keyPart = h('div', { class: 'fields', style: 'padding:0;max-width:320px' }, fieldInput(fieldsOf(section).find((x) => x.key === 'BUKRS'), f, !isNew))
+  }
+  const chosen = isArea ? (f.VKORG && f.VTWEG && f.SPART) : f.BUKRS
+  return [h('div', { class: 'bar' }, h('h3', {}, isNew ? (isArea ? 'Add a sales area' : 'Add a company code') : (isArea ? `Sales area ${f.VKORG} / ${f.VTWEG} / ${f.SPART}` : `Company code ${f.BUKRS}`)),
+    h('span', { class: 'sp' }), h('button', { class: 'btn', onclick: () => { S.editing = null; S.form = null; render() } }, 'Back to the list')),
+  keyPart, h('div', { style: 'height:12px' }),
+  chosen ? [tools(),
+    isArea && h('div', { class: 'bar' }, h('button', { class: 'btn sm', onclick: propose }, 'Propose customer groups 1 to 5'),
+      h('span', { class: 'mut' }, S.catalog.groupRulesAvailable ? 'Fills the groups you left blank from the portal\'s rules.' : 'The rules for these groups are not set up yet.'),
+      f._groupsFromRules ? h('span', { class: 'badge ok' }, 'From rules: ' + f._groupsFromRules) : null),
+    fieldGroups(section, f, isArea ? ['VKORG', 'VTWEG', 'SPART'] : ['BUKRS']),
+    h('div', { class: 'bar' }, h('span', { class: 'sp' }), h('button', { class: 'btn pri', onclick: save }, isArea ? 'Save sales area' : 'Save company code'))]
+    : h('div', { class: 'empty' }, isArea ? 'Choose the sales area to see its data.' : 'Choose the company code to see its data.')]
+}
+async function refreshList() { try { S.customers = (await api('/api/customer-master/customers')).customers || [] } catch (e) { /* the list keeps its last state */ } }
+
+// ---------------------------------------------------------------- SAP tables
+async function loadTables() { try { S.tables = (await api('/api/sap-lookups/summary')).tables } catch (e) { S.msg = { bad: true, text: e.message } } render() }
+function tablesView() {
+  const download = async () => {
+    try { const blob = await api('/api/sap-lookups/template', { blob: true }); const a = h('a', { href: URL.createObjectURL(blob), download: 'sap-customer-tables-template.xlsx' }); document.body.append(a); a.click(); a.remove() }
+    catch (e) { say(e.message, true) }
+  }
+  const upload = async (e) => {
+    const file = e.target.files[0]; if (!file) return
+    const body = new FormData(); body.append('file', file); S.uploadResult = null
+    try { S.uploadResult = await api('/api/sap-lookups/upload', { method: 'POST', body }); S.catalog = await api('/api/customer-master/fields'); S.msg = { text: 'SAP tables loaded from ' + file.name + '.' } }
+    catch (err) { S.uploadResult = err.data || null; S.msg = { bad: true, text: err.message } }
+    e.target.value = ''; loadTables()
+  }
+  const r = S.uploadResult
+  return h('div', { style: 'padding:14px;max-width:1100px;margin:0 auto' }, h('div', { class: 'card' },
+    h('div', { class: 'hd' }, h('h2', {}, 'SAP tables for the customer master'), h('span', { style: 'flex:1' }),
+      h('button', { class: 'btn', onclick: download }, 'Download the Excel template'),
+      h('label', { class: 'btn pri' }, 'Upload the filled workbook', h('input', { type: 'file', accept: '.xlsx', style: 'display:none', onchange: upload }))),
+    h('div', { class: 'bd' },
+      h('p', { class: 'note' }, 'Export each table from SAP into its sheet of the template and upload the workbook. A sheet with data replaces that table here: values missing from the sheet become inactive. An empty sheet changes nothing. Only the super admin can upload.'),
+      S.msg && h('p', { class: 'note ' + (S.msg.bad ? 'bad' : 'ok'), role: 'status' }, S.msg.text),
+      r && r.sheets && r.sheets.length > 0 && h('p', { class: 'note ok' }, r.sheets.map((s) => `${s.label}: ${s.rows} rows (${s.added} new, ${s.updated} changed, ${s.deactivated} made inactive)`).join(' · ')),
+      r && r.problems && r.problems.length > 0 && h('p', { class: 'note warn' }, r.problems.join(' ')),
+      !S.tables ? h('div', { class: 'empty' }, 'Loading…') : h('div', { class: 'scroll' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Sheet', 'Contents', 'SAP table', 'Active values here', 'Last uploaded', 'Parent column'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, S.tables.map((t) => h('tr', {}, h('td', { class: 'mono' }, t.sheet), h('td', {}, t.label), h('td', { class: 'mono' }, t.sapTable),
+          h('td', {}, t.activeValues ? h('span', { class: 'badge ok' }, t.activeValues) : h('span', { class: 'badge warn' }, 'Not uploaded')),
+          h('td', {}, t.lastUploaded ? t.lastUploaded.replace('T', ' ').slice(0, 16) : ''), h('td', { class: 'mut' }, t.parentHelp || '')))))))))
+}
+
+// ---------------------------------------------------------------- shell
+function loginView() {
+  const submit = async (e) => {
+    e.preventDefault()
+    const email = $('#email').value.trim(), password = $('#password').value
+    try {
+      const r = await api('/api/super-admin/login', { method: 'POST', json: { email, password } })
+      S.token = r.token; S.user = r.email || email; S.msg = null
+      try { sessionStorage.setItem('mdg.token', S.token); sessionStorage.setItem('mdg.user', S.user) } catch (err) { /* stays in memory */ }
+      await start()
+    } catch (err) { say(err.message, true) }
+  }
+  return h('form', { class: 'card login', onsubmit: submit }, h('h1', {}, 'Customer master'), h('p', { class: 'mut' }, 'Sign in with your MDG account.'),
+    h('label', { for: 'email' }, 'E-mail'), h('input', { class: 'inp', id: 'email', type: 'email', autocomplete: 'username', required: true }),
+    h('label', { for: 'password' }, 'Password'), h('input', { class: 'inp', id: 'password', type: 'password', autocomplete: 'current-password', required: true }),
+    S.msg && h('p', { class: 'note bad', role: 'alert' }, S.msg.text), h('button', { class: 'btn pri', style: 'width:100%' }, 'Sign in'))
+}
+function customersView() {
+  const q = S.q.trim().toLowerCase()
+  const list = S.customers.filter((c) => !q || `${c.companyName} ${c.gstinNumber} ${c.sapCustomerNumber || ''} ${c.email}`.toLowerCase().includes(q))
+  const left = h('div', { class: 'card' }, h('div', { class: 'hd' }, h('input', { class: 'inp', placeholder: 'Find a customer by name, GSTIN or SAP number', value: S.q, 'aria-label': 'Find a customer',
+    oninput: (e) => { S.q = e.target.value; const pos = e.target.selectionStart; render(); const n = $('[aria-label="Find a customer"]'); n.focus(); n.setSelectionRange(pos, pos) } })),
+  h('div', { class: 'list' }, list.length ? list.map((c) => h('button', { class: 'cust' + (c.companyId === S.companyId ? ' on' : ''), onclick: () => openCustomer(c.companyId) },
+    h('b', {}, c.companyName || c.email), h('small', {}, [c.sapCustomerNumber ? 'SAP ' + c.sapCustomerNumber : null, c.gstinNumber].filter(Boolean).join(' · ') || 'No GSTIN'),
+    h('div', { class: 'chips', style: 'margin-top:4px' }, h('span', { class: 'badge ' + (c.salesAreas ? 'ok' : 'warn') }, c.salesAreas + ' sales area' + (c.salesAreas === 1 ? '' : 's')),
+      h('span', { class: 'badge' }, c.companyCodes + ' company code' + (c.companyCodes === 1 ? '' : 's')))))
+    : h('div', { class: 'empty' }, S.customers.length ? 'No customer matches.' : 'No customers are registered yet. Customers are added through MDG registration.')))
+  let right
+  if (!S.profile) right = h('div', { class: 'card' }, S.msg ? h('div', { class: 'bd' }, h('p', { class: 'note bad' }, S.msg.text)) : h('div', { class: 'empty' }, 'Choose a customer to see and maintain its SAP business partner data.'))
+  else {
+    const c = S.profile.customer
+    const tabBtn = (k) => h('button', { class: 'tab', role: 'tab', 'aria-selected': S.tab === k, onclick: () => { S.tab = k; S.editing = null; S.form = null; S.find = ''; S.msg = null; render() } },
+      SECTION[k] + (k === 'SALES_AREA' ? ` (${S.profile.salesAreas.length})` : k === 'COMPANY_CODE' ? ` (${S.profile.companyCodes.length})` : ''))
+    right = h('div', { class: 'card' }, h('div', { class: 'hd' }, h('h2', {}, c.companyName), h('span', { class: 'mut' }, [c.gstinNumber && 'GSTIN ' + c.gstinNumber, c.panNumber && 'PAN ' + c.panNumber].filter(Boolean).join(' · '))),
+      h('div', { class: 'tabs', role: 'tablist' }, tabBtn('GENERAL'), tabBtn('COMPANY_CODE'), tabBtn('SALES_AREA')),
+      h('div', { class: 'bd' }, S.msg && h('p', { class: 'note ' + (S.msg.bad ? 'bad' : 'ok'), role: 'status' }, S.msg.text), S.tab === 'GENERAL' ? generalTab() : rowsTab(S.tab)))
+  }
+  return h('div', { class: 'wrap' }, left, right)
+}
+function render() {
+  const app = $('#app'); app.textContent = ''
+  if (!S.token) { app.append(loginView()); return }
+  const nav = (v, label) => h('button', { class: S.view === v ? 'on' : '', onclick: () => { S.view = v; S.msg = null; S.uploadResult = null; if (v === 'tables') loadTables(); else render() } }, label)
+  app.append(h('div', { class: 'top' }, h('h1', {}, 'Customer master'), nav('customers', 'Customers'), nav('tables', 'SAP tables'), h('span', { class: 'sp' }), h('span', {}, S.user || ''), h('button', { onclick: () => signOut() }, 'Sign out')),
+    S.view === 'tables' ? tablesView() : customersView())
+}
+if (S.token) start(); else render()
+</script>
+</body>
+</html>

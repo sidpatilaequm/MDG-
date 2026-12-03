@@ -47,6 +47,10 @@ public class SecurityConfig {
                         // lives at that prefix for any authenticated user; a new, narrower path
                         // avoids tightening that existing, unrelated endpoint's access rule.
                         .requestMatchers("/api/vendor-change-requests/**").hasAnyAuthority("vendor", "super_admin")
+                        // Customer master screen: the page itself is public, every API it calls needs a
+                        // sign-in. Loading SAP tables is for the super admin only.
+                        .requestMatchers("/customer-master.html").permitAll()
+                        .requestMatchers("/api/sap-lookups/upload").hasAuthority("super_admin")
                         .requestMatchers("/api/company-addresses/**").authenticated()
                         .requestMatchers("/api/upload/**").authenticated()
                         .requestMatchers("/api/users/**").authenticated()
