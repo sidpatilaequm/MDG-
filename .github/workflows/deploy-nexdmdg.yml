@@ -1,0 +1,51 @@
+name: Deploy to MDG server (nexdmdg)
+
+on:
+  push:
+    branches: [main]
+    paths: ["vendor-portal/**", "workflow/**", "formstudio/**", "deploy/**", ".github/workflows/deploy-nexdmdg.yml"]
+  workflow_dispatch:
+
+# Never run two deploys at once.
+concurrency:
+  group: nexdmdg-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail here, before the server is touched, if the code doesn't build.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: vendor-portal/package-lock.json
+      - name: Build portal (check)
+        working-directory: vendor-portal
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Python syntax check
+        run: python3 -m compileall -q workflow formstudio
+
+      - name: Package
+        run: git archive --format=tar.gz -o "$RUNNER_TEMP/code.tgz" HEAD vendor-portal workflow formstudio
+
+      - name: Deploy
+        env:
+          SSH_KEY: ${{ secrets.NEXDMDG_SSH_KEY }}
+        run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "::warning::Not deployed: repository secret NEXDMDG_SSH_KEY is not set yet (Settings > Secrets and variables > Actions)."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          echo "[103.17.193.225]:3052 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEo8VXsrGTOlDxsUmAeYd1t0ZuLZk4UeG4juwHD32vw" >> ~/.ssh/known_hosts
+          SSH="ssh -p 3052 -o BatchMode=yes root@103.17.193.225"
+          $SSH 'mkdir -p /opt/mdg-deploy'
+          scp -P 3052 -o BatchMode=yes "$RUNNER_TEMP/code.tgz" root@103.17.193.225:/opt/mdg-deploy/incoming.tgz
+          $SSH 'bash -s -- /opt/mdg-deploy/incoming.tgz' < deploy/nexdmdg-deploy.sh

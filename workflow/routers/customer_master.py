@@ -1,4 +1,5 @@
 import csv
+import gzip
 import hashlib
 import io
 import json
@@ -16,6 +17,115 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/customer-master", tags=["Customer Master Request"])
+
+
+# ===================================================================== #
+# PIN code lookup + area tier
+# ===================================================================== #
+# data/india_pincodes.json.gz: {pin: [district, gst_state_code, [localities]]}, built from India
+# Post's All India Pincode Directory (data.gov.in). Loaded once, on first lookup.
+_PIN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "india_pincodes.json.gz")
+_PIN_DATA: Optional[Dict[str, list]] = None
+
+AREA_TIERS = ["Tier 1", "Tier 2", "Tier 3"]
+
+# Tier 1: the 8 metros. Tier 2: the standard list of other large cities. Matched on the India Post
+# district name; everything else is suggested as Tier 3. Only a suggestion: the user can change it.
+_TIER1_DISTRICTS = {
+    "MUMBAI", "MUMBAI SUBURBAN", "BENGALURU URBAN", "BANGALORE", "BENGALURU", "CHENNAI", "KOLKATA",
+    "HYDERABAD", "MEDCHAL MALKAJGIRI", "RANGAREDDY", "PUNE", "AHMEDABAD",
+}
+_TIER2_DISTRICTS = {
+    "AGRA", "AJMER", "ALIGARH", "AMRAVATI", "AMRITSAR", "ANAND", "AURANGABAD", "CHHATRAPATI SAMBHAJINAGAR",
+    "BAREILLY", "BELAGAVI", "BELGAUM", "BHAVNAGAR", "BHOPAL", "KHORDHA", "BIKANER", "BILASPUR", "BOKARO",
+    "CHANDIGARH", "COIMBATORE", "CUTTACK", "DEHRADUN", "DHANBAD", "DURG", "PASCHIM BARDHAMAN", "BARDHAMAN",
+    "ERODE", "FARIDABAD", "FIROZABAD", "GHAZIABAD", "GORAKHPUR", "KALABURAGI", "GULBARGA", "GUNTUR",
+    "GWALIOR", "GURUGRAM", "GURGAON", "KAMRUP METRO", "KAMRUP", "DHARWAD", "INDORE", "JABALPUR", "JAIPUR",
+    "JALANDHAR", "JAMMU", "JAMNAGAR", "EAST SINGHBHUM", "JHANSI", "JODHPUR", "EAST GODAVARI", "KAKINADA",
+    "KANNUR", "KANPUR NAGAR", "KANPUR", "KARNAL", "ERNAKULAM", "KOLHAPUR", "KOLLAM", "KOZHIKODE", "KURNOOL",
+    "LUDHIANA", "LUCKNOW", "MADURAI", "MALAPPURAM", "MATHURA", "DAKSHINA KANNADA", "MEERUT", "MORADABAD",
+    "MYSURU", "MYSORE", "NAGPUR", "NANDED", "NASHIK", "NELLORE", "SPSR NELLORE", "GAUTAM BUDDHA NAGAR",
+    "PATNA", "PUDUCHERRY", "PONDICHERRY", "PRAYAGRAJ", "ALLAHABAD", "RAIPUR", "RAJKOT", "RANCHI", "RATLAM",
+    "SALEM", "SANGLI", "SHIMLA", "SOLAPUR", "SRINAGAR", "SURAT", "THANE", "THANJAVUR", "THIRUVANANTHAPURAM",
+    "THRISSUR", "TIRUCHIRAPPALLI", "TIRUNELVELI", "UJJAIN", "VIJAYAPURA", "BIJAPUR", "VADODARA", "VARANASI",
+    "KRISHNA", "NTR", "VISAKHAPATNAM", "VELLORE", "WARANGAL", "HANUMAKONDA", "SAHIBZADA AJIT SINGH NAGAR",
+    "PANCHKULA", "TIRUPATI", "CHITTOOR", "UDAIPUR", "KOTA", "HUBBALLI",
+}
+# District -> the city people actually write in an address.
+_CITY_OVERRIDES = {
+    "BENGALURU URBAN": "Bengaluru", "BANGALORE": "Bengaluru", "MUMBAI SUBURBAN": "Mumbai",
+    "GAUTAM BUDDHA NAGAR": "Noida", "KAMRUP METRO": "Guwahati", "ERNAKULAM": "Kochi",
+    "DAKSHINA KANNADA": "Mangaluru", "EAST SINGHBHUM": "Jamshedpur", "KHORDHA": "Bhubaneswar",
+    "MEDCHAL MALKAJGIRI": "Hyderabad", "RANGAREDDY": "Hyderabad", "KANPUR NAGAR": "Kanpur",
+    "SAHIBZADA AJIT SINGH NAGAR": "Mohali", "SPSR NELLORE": "Nellore", "NTR": "Vijayawada",
+    "LEH LADAKH": "Leh",
+}
+
+
+def _pin_data() -> Dict[str, list]:
+    global _PIN_DATA
+    if _PIN_DATA is None:
+        with gzip.open(_PIN_FILE, "rt", encoding="utf-8") as f:
+            _PIN_DATA = json.load(f)
+    return _PIN_DATA
+
+
+def _city_for(district: str, state_code: str) -> str:
+    d = (district or "").upper().strip()
+    if state_code == "07":
+        return "New Delhi" if d == "NEW DELHI" else "Delhi"
+    if d in _CITY_OVERRIDES:
+        return _CITY_OVERRIDES[d]
+    return d.title()
+
+
+def suggest_area_tier(district: str, state_code: str) -> str:
+    d = (district or "").upper().strip()
+    if state_code == "07" or d in _TIER1_DISTRICTS:
+        return "Tier 1"
+    if d in _TIER2_DISTRICTS:
+        return "Tier 2"
+    return "Tier 3"
+
+
+_AREA_TIER_COLUMN_READY = False
+
+
+def _ensure_area_tier_column(db: Session) -> None:
+    """Adds customer_requests.area_tier the first time it's needed (no separate migration step)."""
+    global _AREA_TIER_COLUMN_READY
+    if _AREA_TIER_COLUMN_READY:
+        return
+    exists = db.execute(text(
+        "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'customer_requests' AND column_name = 'area_tier'"
+    )).scalar()
+    if not exists:
+        db.execute(text("ALTER TABLE customer_requests ADD COLUMN area_tier VARCHAR(10) NULL"))
+        db.commit()
+    _AREA_TIER_COLUMN_READY = True
+
+
+@router.get("/pincode/{pin}")
+def lookup_pincode(pin: str):
+    """District, city, state (GST code), localities and a suggested area tier for an Indian PIN."""
+    pin = (pin or "").strip()
+    if not re.fullmatch(r"[1-9]\d{5}", pin):
+        raise HTTPException(status_code=400, detail="PIN must be 6 digits")
+    row = _pin_data().get(pin)
+    if not row:
+        raise HTTPException(status_code=404, detail="PIN code not found")
+    district, state_code, localities = row
+    return {
+        "pin": pin,
+        "district": district.title(),
+        "city": _city_for(district, state_code),
+        "region": state_code,
+        "state": GST_STATE_CODES.get(state_code, ""),
+        "country": "IN",
+        "localities": localities,
+        "suggested_tier": suggest_area_tier(district, state_code),
+    }
 
 UPLOAD_BASE = "/opt/workflow/uploads/customer_documents"
 os.makedirs(UPLOAD_BASE, exist_ok=True)
@@ -418,6 +528,7 @@ def create_customer_request(db: Session = Depends(get_db)):
 @router.get("/requests/{id}")
 def get_customer_request(id: int, db: Session = Depends(get_db)):
     """Load a customer request with full child records, documents, and live validation issues."""
+    _ensure_area_tier_column(db)
     req_row = db.execute(text("SELECT * FROM customer_requests WHERE id = :id"), {"id": id}).mappings().first()
     if not req_row:
         raise HTTPException(status_code=404, detail="Customer request not found")
@@ -469,6 +580,7 @@ def autosave_customer_request(
     db: Session = Depends(get_db)
 ):
     """Autosave endpoint (debounced 700ms in frontend). Only editable if status is DRAFT or REJECTED."""
+    _ensure_area_tier_column(db)
     req_row = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).first()
     if not req_row:
         raise HTTPException(status_code=404, detail="Customer request not found")
@@ -483,7 +595,7 @@ def autosave_customer_request(
         allowed_fields = [
             "bp_grouping", "bp_category", "title", "name1", "name2", "search_term",
             "language", "house_no", "street", "street2", "district", "city",
-            "postal_code", "country", "region", "phone", "mobile", "email",
+            "postal_code", "country", "region", "area_tier", "phone", "mobile", "email",
             "gstin", "pan", "gst_reg_type", "gst_status", "gst_reg_date",
             "constitution", "cin", "udyam", "msme_type",
             "bank_country", "ifsc", "bank_acct", "acct_holder", "bank_name"
@@ -981,6 +1093,7 @@ def export_customer_request_sap(
         "ADRC-POST_CODE1": req_data.get("postal_code"),
         "ADRC-COUNTRY": req_data.get("country"),
         "ADRC-REGION": req_data.get("region"),
+        "ZZ-AREA_TIER": req_data.get("area_tier"),
         "ADRC-TEL_NUMBER": req_data.get("phone") or req_data.get("mobile"),
         "ADRC-SMTP_ADDR": req_data.get("email"),
         # Tax (DFKKBPTAXNUM / J_1IPANNO)

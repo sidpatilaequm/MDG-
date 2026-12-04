@@ -61,6 +61,15 @@ export default function CustomerMaster({ onBack }) {
   // Debounced Autosave ref
   const autosaveTimerRef = useRef(null);
 
+  // PIN code auto-fill: the latest request (so an async lookup merges into current edits, not a
+  // stale copy), the PIN's localities for the pick list, and the tier we last suggested (so a tier
+  // the user picked by hand is never overwritten).
+  const latestReqRef = useRef(null);
+  const tierSuggestedRef = useRef(null);
+  const [pinInfo, setPinInfo] = useState(null);
+  const [pinLookup, setPinLookup] = useState('idle'); // idle | loading | found | notfound
+  const AREA_TIERS = ['Tier 1', 'Tier 2', 'Tier 3'];
+
   // Load Metadata
   useEffect(() => {
     axios.get('/api/customer-master/meta')
@@ -184,6 +193,7 @@ export default function CustomerMaster({ onBack }) {
 
   // Trigger Autosave
   const triggerAutosave = (updated) => {
+    latestReqRef.current = updated;
     setCurrentReq(updated);
     setAutosaveStatus('Saving...');
     if (autosaveTimerRef.current) {
@@ -207,6 +217,7 @@ export default function CustomerMaster({ onBack }) {
           postal_code: updated.postal_code,
           country: updated.country,
           region: updated.region,
+          area_tier: updated.area_tier,
           phone: updated.phone,
           mobile: updated.mobile,
           email: updated.email,
@@ -265,6 +276,15 @@ export default function CustomerMaster({ onBack }) {
       if (field === 'name1' && (!currentReq.search_term || currentReq.search_term === (currentReq.name1 || '').split(' ')[0])) {
         updated.search_term = (value || '').split(' ')[0].substring(0, 20).toUpperCase();
       }
+      if (field === 'postal_code') {
+        const pin = String(value || '').trim();
+        if (/^[1-9]\d{5}$/.test(pin)) {
+          lookupPin(pin, true);
+        } else {
+          setPinInfo(null);
+          setPinLookup('idle');
+        }
+      }
     } else if (section === 'company_code') {
       updated = {
         ...currentReq,
@@ -278,6 +298,51 @@ export default function CustomerMaster({ onBack }) {
     }
     triggerAutosave(updated);
   };
+
+  // PIN code lookup. With fill=true it fills District, City, State and Country, and suggests a tier
+  // (only when the tier is empty or still the one we suggested last time).
+  const lookupPin = (pin, fill) => {
+    setPinLookup('loading');
+    axios.get(`/api/customer-master/pincode/${pin}`)
+      .then(res => {
+        const info = res.data;
+        setPinInfo(info);
+        setPinLookup('found');
+        if (!fill) return;
+        const base = latestReqRef.current;
+        if (!base || String(base.postal_code || '').trim() !== pin) return; // PIN changed meanwhile
+        const next = {
+          ...base,
+          district: info.district,
+          city: info.city,
+          region: info.region,
+          country: info.country,
+        };
+        if (!base.area_tier || base.area_tier === tierSuggestedRef.current) {
+          next.area_tier = info.suggested_tier;
+          tierSuggestedRef.current = info.suggested_tier;
+        }
+        setGstHighlightFields(['district', 'city', 'region', 'area_tier']);
+        triggerAutosave(next);
+        setToastMsg(`PIN ${pin}: ${info.city}, ${info.state} filled in.`);
+        setTimeout(() => setToastMsg(null), 4000);
+      })
+      .catch(() => {
+        setPinInfo(null);
+        setPinLookup('notfound');
+      });
+  };
+
+  // When a saved request is opened, load its PIN's localities for the pick list (no auto-fill).
+  useEffect(() => {
+    latestReqRef.current = currentReq;
+    const pin = String(currentReq?.postal_code || '').trim();
+    if (currentReq?.id && /^[1-9]\d{5}$/.test(pin) && pinInfo?.pin !== pin) {
+      tierSuggestedRef.current = null;
+      lookupPin(pin, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentReq?.id]);
 
   // GST Portal File Upload Parser
   const handleGstFileUpload = (e) => {
@@ -1037,7 +1102,7 @@ export default function CustomerMaster({ onBack }) {
                     </label>
                     <input
                       type="text"
-                      className="form-control form-control-sm"
+                      className={`form-control form-control-sm ${gstHighlightFields.includes('city') ? 'bg-warning bg-opacity-10 border-warning' : ''}`}
                       placeholder="e.g. Bengaluru"
                       value={currentReq.city || ''}
                       disabled={!isEditable}
@@ -1057,8 +1122,22 @@ export default function CustomerMaster({ onBack }) {
                       placeholder="e.g. 562110"
                       value={currentReq.postal_code || ''}
                       disabled={!isEditable}
-                      onChange={(e) => handleFieldChange('general', 'postal_code', e.target.value)}
+                      onChange={(e) => handleFieldChange('general', 'postal_code', e.target.value.replace(/\D/g, ''))}
                     />
+                    {pinLookup === 'loading' && <div className="text-muted mt-1" style={{ fontSize: 11 }}>Looking up PIN…</div>}
+                    {pinLookup === 'notfound' && (
+                      <div className="text-danger mt-1" style={{ fontSize: 11 }}>PIN not found in the India Post list. Fill the address by hand.</div>
+                    )}
+                    {pinLookup === 'found' && pinInfo?.localities?.length > 0 && isEditable && (
+                      <select
+                        className="form-select form-select-sm mt-1"
+                        value={pinInfo.localities.includes(currentReq.street2) ? currentReq.street2 : ''}
+                        onChange={(e) => e.target.value && handleFieldChange('general', 'street2', e.target.value)}
+                      >
+                        <option value="">Pick locality ({pinInfo.localities.length}) to fill Street 2…</option>
+                        {pinInfo.localities.map(l => <option key={l} value={l}>{l}</option>)}
+                      </select>
+                    )}
                   </div>
 
                   <div className="col-md-4">
@@ -1076,6 +1155,40 @@ export default function CustomerMaster({ onBack }) {
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>District</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-CITY2</code>
+                    </label>
+                    <input
+                      type="text"
+                      className={`form-control form-control-sm ${gstHighlightFields.includes('district') ? 'bg-warning bg-opacity-10 border-warning' : ''}`}
+                      placeholder="Filled from the PIN"
+                      value={currentReq.district || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'district', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Area tier</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ZZ-AREA_TIER</code>
+                    </label>
+                    <select
+                      className={`form-select form-select-sm ${gstHighlightFields.includes('area_tier') ? 'bg-warning bg-opacity-10 border-warning' : ''}`}
+                      value={currentReq.area_tier || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'area_tier', e.target.value)}
+                    >
+                      <option value="">Select tier…</option>
+                      {AREA_TIERS.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                    {pinInfo?.suggested_tier && currentReq.area_tier && currentReq.area_tier !== pinInfo.suggested_tier && (
+                      <div className="text-muted mt-1" style={{ fontSize: 11 }}>Suggested from the PIN: {pinInfo.suggested_tier}</div>
+                    )}
                   </div>
 
                   <div className="col-md-4">
