@@ -1,0 +1,89 @@
+/* Dashboard layout & Sidebar styling */
+.active-tab-style {
+  background-color: #eef0fb !important;
+  color: #293383 !important;
+  font-weight: 500 !important;
+}
+
+.hover-tab-style:hover {
+  background-color: #f8fafc !important;
+  color: #293383 !important;
+}
+
+.text-emerald {
+  color: #293383 !important;
+}
+
+/* Soft status badges */
+.bg-soft-success {
+  background-color: #e3fbfc !important;
+  color: #0e7c86 !important;
+}
+
+.bg-soft-warning {
+  background-color: #fbeeee !important;
+  color: #8b4b4d !important;
+}
+
+.bg-soft-info {
+  background-color: #eef0fb !important;
+  color: #293383 !important;
+}
+
+.bg-soft-danger {
+  background-color: #fdeceb !important;
+  color: #c81017 !important;
+}
+
+.bg-soft-secondary {
+  background-color: #f2f2f2 !important;
+  color: #5b6265 !important;
+}
+
+.text-success {
+  color: #0e7c86 !important;
+}
+
+.text-warning {
+  color: #8b4b4d !important;
+}
+
+.text-info {
+  color: #293383 !important;
+}
+
+.text-danger {
+  color: #c81017 !important;
+}
+
+.pr-item-hover {
+  transition: all 0.2s ease-in-out;
+  cursor: pointer;
+}
+
+.pr-item-hover:hover {
+  background-color: rgba(73, 85, 182, 0.05) !important;
+  transform: translateX(5px);
+  border-left: 4px solid #4955b6 !important;
+}
+
+/* Table styling fixes */
+.table th {
+  font-weight: 700 !important;
+}
+
+/* Fade-in transitions */
+.fade-in-slide {
+  animation: fadeInSlide 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fadeInSlide {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

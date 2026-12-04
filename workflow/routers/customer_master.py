@@ -1,0 +1,1034 @@
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from database import get_db
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from pydantic import BaseModel
+import pypdf
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+router = APIRouter(prefix="/api/customer-master", tags=["Customer Master Request"])
+
+UPLOAD_BASE = "/opt/workflow/uploads/customer_documents"
+os.makedirs(UPLOAD_BASE, exist_ok=True)
+
+# ===================================================================== #
+# GST State Codes & Master Lookups
+# ===================================================================== #
+GST_STATE_CODES = {
+    "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
+    "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
+    "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
+    "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
+    "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
+    "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+    "26": "Dadra & Nagar Haveli and Daman & Diu", "27": "Maharashtra", "29": "Karnataka",
+    "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu",
+    "34": "Puducherry", "35": "Andaman & Nicobar Islands", "36": "Telangana",
+    "37": "Andhra Pradesh", "38": "Ladakh", "97": "Other Territory", "99": "Centre Jurisdiction"
+}
+
+MOD36_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+# ===================================================================== #
+# Validation Algorithms (Modulo 36 GSTIN & Format Checks)
+# ===================================================================== #
+def compute_gstin_check_digit(gstin14: str) -> Optional[str]:
+    """Official Modulo 36 check digit for first 14 characters of GSTIN."""
+    if len(gstin14) != 14:
+        return None
+    factor = 1
+    total_sum = 0
+    for char in gstin14.upper():
+        if char not in MOD36_CHARS:
+            return None
+        code_point = MOD36_CHARS.index(char)
+        factor = 2 if factor == 1 else 1
+        product = code_point * factor
+        quotient = product // 36
+        remainder = product % 36
+        total_sum += quotient + remainder
+    check_code = (36 - (total_sum % 36)) % 36
+    return MOD36_CHARS[check_code]
+
+
+def is_valid_gstin(gstin: Optional[str]) -> bool:
+    if not gstin or len(gstin.strip()) != 15:
+        return False
+    g = gstin.strip().upper()
+    pattern = r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+    if not re.match(pattern, g):
+        return False
+    state_code = g[:2]
+    if state_code not in GST_STATE_CODES:
+        return False
+    expected_check = compute_gstin_check_digit(g[:14])
+    return expected_check == g[14]
+
+
+def is_valid_pan(pan: Optional[str]) -> bool:
+    if not pan:
+        return False
+    return bool(re.match(r"^[A-Z]{5}[0-9]{4}[A-Z]$", pan.strip().upper()))
+
+
+def is_valid_pin(pin: Optional[str]) -> bool:
+    if not pin:
+        return False
+    return bool(re.match(r"^[1-9][0-9]{5}$", pin.strip()))
+
+
+def is_valid_ifsc(ifsc: Optional[str]) -> bool:
+    if not ifsc:
+        return False
+    return bool(re.match(r"^[A-Z]{4}0[A-Z0-9]{6}$", ifsc.strip().upper()))
+
+
+def is_valid_account(acct: Optional[str]) -> bool:
+    if not acct:
+        return False
+    return bool(re.match(r"^[0-9]{9,18}$", acct.strip()))
+
+
+# ===================================================================== #
+# Validation Engine (Client & Server Parity)
+# ===================================================================== #
+def validate_request_data(req: Dict[str, Any], docs: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    issues: List[Dict[str, str]] = []
+
+    # Tab 1: General Data
+    if not req.get("bp_grouping"):
+        issues.append({"tab": "1", "field": "bp_grouping", "message": "BP grouping is mandatory"})
+    if not req.get("name1"):
+        issues.append({"tab": "1", "field": "name1", "message": "Legal name (Name 1) is mandatory"})
+    elif len(req.get("name1", "")) > 40:
+        issues.append({"tab": "1", "field": "name1", "message": "Legal name (Name 1) exceeds 40 characters (use Name 2)"})
+    if req.get("name2") and len(req.get("name2", "")) > 40:
+        issues.append({"tab": "1", "field": "name2", "message": "Trade name (Name 2) exceeds 40 characters"})
+    if not req.get("search_term"):
+        issues.append({"tab": "1", "field": "search_term", "message": "Search term is mandatory"})
+    if not req.get("street"):
+        issues.append({"tab": "1", "field": "street", "message": "Street address is mandatory"})
+    if not req.get("city"):
+        issues.append({"tab": "1", "field": "city", "message": "City is mandatory"})
+    if not req.get("postal_code"):
+        issues.append({"tab": "1", "field": "postal_code", "message": "Postal code (PIN) is mandatory"})
+    elif not is_valid_pin(req.get("postal_code")):
+        issues.append({"tab": "1", "field": "postal_code", "message": "Postal code must be a valid 6-digit PIN"})
+    if not req.get("region"):
+        issues.append({"tab": "1", "field": "region", "message": "State / Region is mandatory"})
+
+    # Tab 2: Tax & GST
+    gst_reg_type = req.get("gst_reg_type") or ""
+    if not gst_reg_type:
+        issues.append({"tab": "2", "field": "gst_reg_type", "message": "GST registration type is mandatory"})
+    if gst_reg_type != "UNREG":
+        gstin = req.get("gstin")
+        if not gstin:
+            issues.append({"tab": "2", "field": "gstin", "message": "GSTIN is mandatory for registered customers"})
+        elif not is_valid_gstin(gstin):
+            issues.append({"tab": "2", "field": "gstin", "message": "Invalid GSTIN or Modulo 36 checksum mismatch"})
+        elif req.get("region") and gstin[:2] != req.get("region"):
+            issues.append({"tab": "2", "field": "gstin", "message": f"GSTIN state prefix ({gstin[:2]}) does not match region ({req.get('region')})"})
+
+    pan = req.get("pan")
+    if not pan:
+        issues.append({"tab": "2", "field": "pan", "message": "PAN number is mandatory"})
+    elif not is_valid_pan(pan):
+        issues.append({"tab": "2", "field": "pan", "message": "Invalid PAN format (e.g. ABCDE1234F)"})
+    elif req.get("gstin") and len(req.get("gstin", "")) >= 12:
+        gst_pan = req.get("gstin")[2:12].upper()
+        if pan.strip().upper() != gst_pan:
+            issues.append({"tab": "2", "field": "pan", "message": f"PAN ({pan}) must match characters 3-12 of GSTIN ({gst_pan})"})
+
+    # Tab 3: Finance (Company Code)
+    comp = req.get("company_code_data") or {}
+    if not comp.get("company_code"):
+        issues.append({"tab": "3", "field": "company_code", "message": "Company code is mandatory"})
+    if not comp.get("recon_account"):
+        issues.append({"tab": "3", "field": "recon_account", "message": "Reconciliation account (KNB1-AKONT) is mandatory"})
+    if not comp.get("fin_pay_terms"):
+        issues.append({"tab": "3", "field": "fin_pay_terms", "message": "Payment terms (Finance) is mandatory"})
+
+    # Tab 4: Sales Area
+    sales = req.get("sales_area_data") or {}
+    if not sales.get("sales_org"):
+        issues.append({"tab": "4", "field": "sales_org", "message": "Sales Organisation (VKORG) is mandatory"})
+    if not sales.get("dist_channel"):
+        issues.append({"tab": "4", "field": "dist_channel", "message": "Distribution Channel is mandatory"})
+    if not sales.get("division"):
+        issues.append({"tab": "4", "field": "division", "message": "Division is mandatory"})
+    if not sales.get("currency"):
+        issues.append({"tab": "4", "field": "currency", "message": "Currency is mandatory"})
+    if not sales.get("pricing_proc"):
+        issues.append({"tab": "4", "field": "pricing_proc", "message": "Pricing procedure is mandatory"})
+    if not sales.get("del_plant"):
+        issues.append({"tab": "4", "field": "del_plant", "message": "Delivering plant is mandatory"})
+    if not sales.get("ship_cond"):
+        issues.append({"tab": "4", "field": "ship_cond", "message": "Shipping conditions is mandatory"})
+    if not sales.get("inco1"):
+        issues.append({"tab": "4", "field": "inco1", "message": "Incoterms (Part 1) is mandatory"})
+    if not sales.get("sales_pay_terms"):
+        issues.append({"tab": "4", "field": "sales_pay_terms", "message": "Payment terms (Sales) is mandatory"})
+    if not sales.get("acct_assign"):
+        issues.append({"tab": "4", "field": "acct_assign", "message": "Account assignment group is mandatory"})
+
+    # Tab 5: Bank & Supporting Documents
+    if req.get("ifsc") and not is_valid_ifsc(req.get("ifsc")):
+        issues.append({"tab": "5", "field": "ifsc", "message": "Invalid IFSC code format (e.g. SBIN0001234)"})
+    if req.get("bank_acct") and not is_valid_account(req.get("bank_acct")):
+        issues.append({"tab": "5", "field": "bank_acct", "message": "Bank account number must be 9-18 digits"})
+
+    # Documents checks
+    uploaded_doc_types = {d.get("doc_type") for d in docs}
+    if "pan_cert" not in uploaded_doc_types:
+        issues.append({"tab": "5", "field": "doc_pan_cert", "message": "PAN Card copy is required"})
+    if "cheque" not in uploaded_doc_types:
+        issues.append({"tab": "5", "field": "doc_cheque", "message": "Cancelled Cheque is required"})
+    if gst_reg_type != "UNREG" and "gst_cert" not in uploaded_doc_types:
+        issues.append({"tab": "5", "field": "doc_gst_cert", "message": "GST Certificate (REG-06) is required"})
+
+    constitution = (req.get("constitution") or "").lower()
+    name1 = (req.get("name1") or "").lower()
+    if any(k in constitution or k in name1 for k in ["private limited", "ltd", "limited", "llp"]):
+        if "inc_cert" not in uploaded_doc_types:
+            issues.append({"tab": "5", "field": "doc_inc_cert", "message": "Certificate of Incorporation is required for Company / LLP"})
+
+    if (req.get("udyam") or req.get("msme_type")) and "msme_cert" not in uploaded_doc_types:
+        issues.append({"tab": "5", "field": "doc_msme_cert", "message": "MSME Certificate is required when Udyam is maintained"})
+
+    return issues
+
+
+# ===================================================================== #
+# API Endpoints
+# ===================================================================== #
+@router.get("/meta")
+def get_metadata():
+    """Single Source of Truth schema with SAP field keys, picklists, and tabs."""
+    return {
+        "tabs": [
+            {"id": "1", "key": "general", "label": "General data", "sapRole": "BP Header"},
+            {"id": "2", "key": "tax", "label": "Tax & GST", "sapRole": "KNVI Tax"},
+            {"id": "3", "key": "finance", "label": "Finance (company code)", "sapRole": "FLCU00 (KNB1)"},
+            {"id": "4", "key": "sales", "label": "Sales area", "sapRole": "FLCU01 (KNVV)"},
+            {"id": "5", "key": "bank", "label": "Bank & documents", "sapRole": "Bank & KYC"},
+            {"id": "6", "key": "review", "label": "Review & export", "sapRole": "Audit & Export"},
+        ],
+        "picklists": {
+            "bp_categories": [
+                {"code": "1", "name": "1 — Person"},
+                {"code": "2", "name": "2 — Organisation"},
+            ],
+            "bp_groupings": [
+                {"code": "DOM_CUST", "name": "DOM_CUST — Domestic Customers (Auto No)"},
+                {"code": "EXP_CUST", "name": "EXP_CUST — Export Customers"},
+                {"code": "ONE_TIME", "name": "ONE_TIME — One-Time Customers (CPD)"},
+                {"code": "IC_CUST", "name": "IC_CUST — Intercompany Customers"},
+            ],
+            "titles": [
+                {"code": "Company", "name": "Company"},
+                {"code": "M/s", "name": "M/s"},
+                {"code": "Mr.", "name": "Mr."},
+                {"code": "Ms.", "name": "Ms."},
+            ],
+            "gst_reg_types": [
+                {"code": "REG", "name": "Regular Taxpayer"},
+                {"code": "COMP", "name": "Composition Dealer"},
+                {"code": "SEZ", "name": "SEZ Unit / Developer"},
+                {"code": "UNREG", "name": "Unregistered / Consumer"},
+                {"code": "OVERSEAS", "name": "Overseas / Export Customer"},
+            ],
+            "states": [{"code": k, "name": f"{k} — {v}"} for k, v in GST_STATE_CODES.items()],
+            "company_codes": [
+                {"code": "1000", "name": "1000 — Aequm India Private Limited (Aerospace)"},
+                {"code": "2000", "name": "2000 — Aequm Fasteners Private Limited"},
+            ],
+            "recon_accounts": [
+                {"code": "140000", "name": "140000 — Trade Debtors Domestic"},
+                {"code": "140100", "name": "140100 — Trade Debtors Export"},
+                {"code": "140200", "name": "140200 — Intercompany Receivables"},
+            ],
+            "payment_terms": [
+                {"code": "NT00", "name": "NT00 — Immediate Due Net"},
+                {"code": "NT30", "name": "NT30 — Net 30 Days"},
+                {"code": "NT45", "name": "NT45 — Net 45 Days"},
+                {"code": "NT60", "name": "NT60 — Net 60 Days"},
+                {"code": "NT90", "name": "NT90 — Net 90 Days"},
+                {"code": "ADV", "name": "ADV — 100% Advance Payment"},
+            ],
+            "sales_orgs": [
+                {"code": "1000", "name": "1000 — Domestic Aerospace Sales"},
+                {"code": "1010", "name": "1010 — Export Commercial Sales"},
+            ],
+            "dist_channels": [
+                {"code": "10", "name": "10 — Direct OEM / Tier-1"},
+                {"code": "20", "name": "20 — Distributor / Aftermarket"},
+                {"code": "30", "name": "30 — Institutional / Defense"},
+            ],
+            "divisions": [
+                {"code": "00", "name": "00 — Cross-Division"},
+                {"code": "01", "name": "01 — Machined Components"},
+                {"code": "02", "name": "02 — Sheet Metal & Structures"},
+            ],
+            "pricing_procs": [
+                {"code": "ZDOM01", "name": "ZDOM01 — Domestic GST Pricing"},
+                {"code": "ZEXP01", "name": "ZEXP01 — Export Zero-Rated Pricing"},
+            ],
+            "delivering_plants": [
+                {"code": "1001", "name": "1001 — Bangalore Aerospace Plant"},
+                {"code": "1002", "name": "1002 — Belagavi Fasteners Plant"},
+            ],
+            "shipping_conditions": [
+                {"code": "01", "name": "01 — Standard Road Transport"},
+                {"code": "02", "name": "02 — Express Courier / Air"},
+                {"code": "03", "name": "03 — Customer Self-Pickup (Ex-Works)"},
+            ],
+            "incoterms": [
+                {"code": "EXW", "name": "EXW — Ex Works"},
+                {"code": "FCA", "name": "FCA — Free Carrier"},
+                {"code": "FOB", "name": "FOB — Free On Board"},
+                {"code": "CIF", "name": "CIF — Cost, Insurance & Freight"},
+                {"code": "DAP", "name": "DAP — Delivered At Place"},
+                {"code": "DDP", "name": "DDP — Delivered Duty Paid"},
+            ],
+            "account_assignment_groups": [
+                {"code": "01", "name": "01 — Domestic Revenues"},
+                {"code": "02", "name": "02 — Foreign / Export Revenues"},
+            ],
+            "currencies": [
+                {"code": "INR", "name": "INR — Indian Rupee"},
+                {"code": "USD", "name": "USD — US Dollar"},
+                {"code": "EUR", "name": "EUR — Euro"},
+                {"code": "GBP", "name": "GBP — British Pound"},
+            ],
+        },
+        "document_types": [
+            {"code": "gst_cert", "name": "GST Certificate (REG-06)", "mandatory": True, "formats": "PDF"},
+            {"code": "pan_cert", "name": "PAN Card Copy", "mandatory": True, "formats": "PDF, PNG, JPG"},
+            {"code": "inc_cert", "name": "Certificate of Incorporation / Partnership Deed", "mandatory": False, "formats": "PDF"},
+            {"code": "cheque", "name": "Cancelled Cheque / Bank Statement", "mandatory": True, "formats": "PDF, PNG, JPG"},
+            {"code": "msme_cert", "name": "MSME Udyam Certificate", "mandatory": False, "formats": "PDF"},
+        ]
+    }
+
+
+@router.get("/requests")
+def list_customer_requests(
+    q: Optional[str] = None,
+    status: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """List customer requests with search and status filters."""
+    sql = "SELECT * FROM customer_requests WHERE 1=1"
+    params: Dict[str, Any] = {}
+    if status and status.upper() != "ALL":
+        sql += " AND status = :status"
+        params["status"] = status.upper()
+    if q and q.strip():
+        sql += " AND (request_no LIKE :q OR name1 LIKE :q OR gstin LIKE :q OR city LIKE :q)"
+        params["q"] = f"%{q.strip()}%"
+    sql += " ORDER BY id DESC"
+
+    rows = db.execute(text(sql), params).mappings().all()
+    results = []
+    for r in rows:
+        results.append(dict(r))
+    return results
+
+
+@router.post("/requests")
+def create_customer_request(db: Session = Depends(get_db)):
+    """Create a new draft Customer Master Request (CMR-YYYY-000001)."""
+    current_year = datetime.now().year
+    prefix = f"CMR-{current_year}-"
+
+    # Find highest sequence
+    last = db.execute(
+        text("SELECT request_no FROM customer_requests WHERE request_no LIKE :prefix ORDER BY id DESC LIMIT 1"),
+        {"prefix": f"{prefix}%"}
+    ).scalar()
+
+    if last and last.startswith(prefix):
+        try:
+            seq = int(last[len(prefix):]) + 1
+        except ValueError:
+            seq = 1
+    else:
+        seq = 1
+
+    req_no = f"{prefix}{str(seq).zfill(6)}"
+
+    # Insert header
+    insert_sql = text("""
+        INSERT INTO customer_requests (
+            request_no, status, bp_grouping, bp_category, title,
+            language, country, region, created_by
+        ) VALUES (
+            :req_no, 'DRAFT', 'DOM_CUST', '2', 'Company',
+            'EN', 'IN', '29', 'Master Data Admin'
+        )
+    """)
+    res = db.execute(insert_sql, {"req_no": req_no})
+    req_id = res.lastrowid
+
+    # Create default child company code row
+    db.execute(text("""
+        INSERT INTO customer_company_code (request_id, company_code, recon_account, fin_pay_terms, sort_key)
+        VALUES (:req_id, '1000', '140000', 'NT30', '009')
+    """), {"req_id": req_id})
+
+    # Create default sales area row
+    db.execute(text("""
+        INSERT INTO customer_sales_area (
+            request_id, sales_org, dist_channel, division, currency,
+            pricing_proc, del_plant, ship_cond, inco1, inco2, sales_pay_terms, acct_assign
+        ) VALUES (
+            :req_id, '1000', '10', '01', 'INR',
+            'ZDOM01', '1001', '01', 'FCA', 'Bangalore Airport', 'NT30', '01'
+        )
+    """), {"req_id": req_id})
+
+    # Create default tax classifications
+    for cat in ["JOCG", "JOSG", "JOIG", "JOUG"]:
+        db.execute(text("""
+            INSERT INTO customer_tax_classification (request_id, country, tax_category, tax_class)
+            VALUES (:req_id, 'IN', :cat, '1')
+        """), {"req_id": req_id, "cat": cat})
+
+    # Audit log
+    db.execute(text("""
+        INSERT INTO customer_request_audit (request_id, action, detail, actor)
+        VALUES (:req_id, 'CREATED', :detail, 'Master Data Admin')
+    """), {"req_id": req_id, "detail": json.dumps({"request_no": req_no})})
+
+    db.commit()
+    return {"id": req_id, "request_no": req_no, "status": "DRAFT"}
+
+
+@router.get("/requests/{id}")
+def get_customer_request(id: int, db: Session = Depends(get_db)):
+    """Load a customer request with full child records, documents, and live validation issues."""
+    req_row = db.execute(text("SELECT * FROM customer_requests WHERE id = :id"), {"id": id}).mappings().first()
+    if not req_row:
+        raise HTTPException(status_code=404, detail="Customer request not found")
+
+    req_data = dict(req_row)
+
+    # Child company code
+    comp_row = db.execute(text("SELECT * FROM customer_company_code WHERE request_id = :id"), {"id": id}).mappings().first()
+    req_data["company_code_data"] = dict(comp_row) if comp_row else {}
+
+    # Child sales area
+    sales_row = db.execute(text("SELECT * FROM customer_sales_area WHERE request_id = :id"), {"id": id}).mappings().first()
+    req_data["sales_area_data"] = dict(sales_row) if sales_row else {}
+
+    # Child tax classifications
+    tax_rows = db.execute(text("SELECT * FROM customer_tax_classification WHERE request_id = :id"), {"id": id}).mappings().all()
+    req_data["tax_classifications"] = [dict(t) for t in tax_rows]
+
+    # Child documents
+    doc_rows = db.execute(text("SELECT * FROM customer_documents WHERE request_id = :id"), {"id": id}).mappings().all()
+    req_data["documents"] = [dict(d) for d in doc_rows]
+
+    # Compute validation issues
+    issues = validate_request_data(req_data, req_data["documents"])
+    req_data["validation_issues"] = issues
+
+    # Compute issue counts per tab
+    tab_counts = {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0}
+    for iss in issues:
+        t = iss.get("tab")
+        if t in tab_counts:
+            tab_counts[t] += 1
+    req_data["tab_issue_counts"] = tab_counts
+
+    return req_data
+
+
+class UpdateCustomerRequestPayload(BaseModel):
+    general: Optional[Dict[str, Any]] = None
+    company_code: Optional[Dict[str, Any]] = None
+    sales_area: Optional[Dict[str, Any]] = None
+    tax_classifications: Optional[List[Dict[str, Any]]] = None
+
+
+@router.put("/requests/{id}")
+def autosave_customer_request(
+    id: int,
+    payload: UpdateCustomerRequestPayload,
+    db: Session = Depends(get_db)
+):
+    """Autosave endpoint (debounced 700ms in frontend). Only editable if status is DRAFT or REJECTED."""
+    req_row = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).first()
+    if not req_row:
+        raise HTTPException(status_code=404, detail="Customer request not found")
+    status = req_row[0]
+    if status not in ("DRAFT", "REJECTED"):
+        raise HTTPException(status_code=400, detail=f"Cannot edit request in {status} status")
+
+    # Update general fields
+    if payload.general:
+        set_clauses = []
+        params: Dict[str, Any] = {"id": id}
+        allowed_fields = [
+            "bp_grouping", "bp_category", "title", "name1", "name2", "search_term",
+            "language", "house_no", "street", "street2", "district", "city",
+            "postal_code", "country", "region", "phone", "mobile", "email",
+            "gstin", "pan", "gst_reg_type", "gst_status", "gst_reg_date",
+            "constitution", "cin", "udyam", "msme_type",
+            "bank_country", "ifsc", "bank_acct", "acct_holder", "bank_name"
+        ]
+        for field in allowed_fields:
+            if field in payload.general:
+                set_clauses.append(f"{field} = :{field}")
+                params[field] = payload.general[field]
+        if set_clauses:
+            update_sql = f"UPDATE customer_requests SET {', '.join(set_clauses)}, updated_at = NOW() WHERE id = :id"
+            db.execute(text(update_sql), params)
+
+    # Update company code
+    if payload.company_code:
+        comp_fields = [
+            "company_code", "recon_account", "sort_key", "fin_pay_terms", "pay_methods",
+            "tol_group", "dunning", "cash_group", "pay_history", "wht_type", "wht_code", "wht_liable"
+        ]
+        comp_clauses = []
+        comp_params: Dict[str, Any] = {"id": id}
+        for field in comp_fields:
+            if field in payload.company_code:
+                comp_clauses.append(f"{field} = :{field}")
+                comp_params[field] = payload.company_code[field]
+        if comp_clauses:
+            check_comp = db.execute(text("SELECT id FROM customer_company_code WHERE request_id = :id"), {"id": id}).scalar()
+            if check_comp:
+                db.execute(text(f"UPDATE customer_company_code SET {', '.join(comp_clauses)} WHERE request_id = :id"), comp_params)
+            else:
+                cols = list(payload.company_code.keys())
+                placeholders = [f":{c}" for c in cols]
+                comp_params.update(payload.company_code)
+                db.execute(text(f"INSERT INTO customer_company_code (request_id, {', '.join(cols)}) VALUES (:id, {', '.join(placeholders)})"), comp_params)
+
+    # Update sales area
+    if payload.sales_area:
+        sales_fields = [
+            "sales_org", "dist_channel", "division", "sales_district", "sales_office",
+            "sales_group", "cust_group", "currency", "pricing_proc", "price_group",
+            "price_list", "stat_group", "kvgr1", "kvgr2", "kvgr3", "kvgr4", "kvgr5",
+            "ship_cond", "del_plant", "del_priority", "order_comb", "inco1", "inco2",
+            "sales_pay_terms", "acct_assign"
+        ]
+        sales_clauses = []
+        sales_params: Dict[str, Any] = {"id": id}
+        for field in sales_fields:
+            if field in payload.sales_area:
+                sales_clauses.append(f"{field} = :{field}")
+                sales_params[field] = payload.sales_area[field]
+        if sales_clauses:
+            check_sales = db.execute(text("SELECT id FROM customer_sales_area WHERE request_id = :id"), {"id": id}).scalar()
+            if check_sales:
+                db.execute(text(f"UPDATE customer_sales_area SET {', '.join(sales_clauses)} WHERE request_id = :id"), sales_params)
+            else:
+                cols = list(payload.sales_area.keys())
+                placeholders = [f":{c}" for c in cols]
+                sales_params.update(payload.sales_area)
+                db.execute(text(f"INSERT INTO customer_sales_area (request_id, {', '.join(cols)}) VALUES (:id, {', '.join(placeholders)})"), sales_params)
+
+    # Update tax classifications
+    if payload.tax_classifications is not None:
+        db.execute(text("DELETE FROM customer_tax_classification WHERE request_id = :id"), {"id": id})
+        for item in payload.tax_classifications:
+            db.execute(text("""
+                INSERT INTO customer_tax_classification (request_id, country, tax_category, tax_class)
+                VALUES (:id, :country, :tax_category, :tax_class)
+            """), {
+                "id": id,
+                "country": item.get("country", "IN"),
+                "tax_category": item.get("tax_category"),
+                "tax_class": item.get("tax_class", "1")
+            })
+
+    db.commit()
+    return {"status": "success", "message": "Autosaved successfully"}
+
+
+class BatchDeleteRequestsPayload(BaseModel):
+    ids: List[int]
+    force: bool = False
+
+
+@router.delete("/requests/{id}")
+def delete_customer_request(id: int, force: bool = Query(False), db: Session = Depends(get_db)):
+    """Delete customer request and remove files from disk."""
+    req_row = db.execute(text("SELECT status, request_no FROM customer_requests WHERE id = :id"), {"id": id}).first()
+    if not req_row:
+        raise HTTPException(status_code=404, detail="Customer request not found")
+    if req_row[0] not in ("DRAFT", "REJECTED") and not force:
+        raise HTTPException(status_code=400, detail="Cannot delete submitted or approved request without force confirmation")
+
+    # Remove files
+    docs = db.execute(text("SELECT storage_path FROM customer_documents WHERE request_id = :id"), {"id": id}).fetchall()
+    for d in docs:
+        path = d[0]
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+
+    db.execute(text("DELETE FROM customer_requests WHERE id = :id"), {"id": id})
+    db.commit()
+    req_num = req_row[1] or str(id)
+    return {"status": "success", "message": f"Customer request {req_num} deleted successfully"}
+
+
+@router.post("/requests/batch-delete")
+def batch_delete_customer_requests(payload: BatchDeleteRequestsPayload, db: Session = Depends(get_db)):
+    """Batch delete multiple customer requests."""
+    deleted_numbers = []
+    for rid in payload.ids:
+        req_row = db.execute(text("SELECT status, request_no FROM customer_requests WHERE id = :id"), {"id": rid}).first()
+        if not req_row:
+            continue
+        if req_row[0] not in ("DRAFT", "REJECTED") and not payload.force:
+            continue
+
+        docs = db.execute(text("SELECT storage_path FROM customer_documents WHERE request_id = :id"), {"id": rid}).fetchall()
+        for d in docs:
+            path = d[0]
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+
+        db.execute(text("DELETE FROM customer_requests WHERE id = :id"), {"id": rid})
+        deleted_numbers.append(req_row[1] or str(rid))
+
+    db.commit()
+    return {
+        "status": "success",
+        "deleted_count": len(deleted_numbers),
+        "deleted_requests": deleted_numbers,
+        "message": f"Successfully deleted {len(deleted_numbers)} request(s)"
+    }
+
+
+@router.post("/requests/{id}/submit")
+def submit_customer_request(id: int, db: Session = Depends(get_db)):
+    """Validate all rules; return 422 with issues if invalid, or set status SUBMITTED."""
+    req_data = get_customer_request(id, db)
+    issues = req_data.get("validation_issues") or []
+    if issues:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": f"Cannot submit request: {len(issues)} validation issues must be resolved.", "issues": issues}
+        )
+
+    db.execute(text("""
+        UPDATE customer_requests
+        SET status = 'SUBMITTED', submitted_at = NOW(), updated_at = NOW()
+        WHERE id = :id
+    """), {"id": id})
+
+    db.execute(text("""
+        INSERT INTO customer_request_audit (request_id, action, detail, actor)
+        VALUES (:id, 'SUBMITTED', :detail, 'Requester')
+    """), {"id": id, "detail": json.dumps({"submitted_at": datetime.now().isoformat()})})
+
+    db.commit()
+    return {"status": "success", "message": "Request submitted successfully for Master Data review"}
+
+
+class StatusUpdatePayload(BaseModel):
+    status: str  # APPROVED, REJECTED, CREATED_IN_SAP
+    sap_bp_number: Optional[str] = None
+    reason: Optional[str] = None
+
+
+@router.post("/requests/{id}/status")
+def update_customer_request_status(
+    id: int,
+    payload: StatusUpdatePayload,
+    db: Session = Depends(get_db)
+):
+    """Set status (APPROVED, REJECTED, CREATED_IN_SAP with SAP BP number)."""
+    valid_statuses = ("DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "CREATED_IN_SAP")
+    st = payload.status.upper()
+    if st not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status: {payload.status}")
+
+    params: Dict[str, Any] = {"id": id, "status": st, "sap_bp": payload.sap_bp_number}
+    db.execute(text("""
+        UPDATE customer_requests
+        SET status = :status,
+            sap_bp_number = COALESCE(:sap_bp, sap_bp_number),
+            updated_at = NOW()
+        WHERE id = :id
+    """), params)
+
+    db.execute(text("""
+        INSERT INTO customer_request_audit (request_id, action, detail, actor)
+        VALUES (:id, :status, :detail, 'Master Data Approver')
+    """), {"id": id, "status": st, "detail": json.dumps(payload.dict())})
+
+    db.commit()
+    return {"status": "success", "new_status": st}
+
+
+# ===================================================================== #
+# GST Portal Smart File Ingestion
+# ===================================================================== #
+@router.post("/gst/parse")
+async def parse_gst_portal_file(file: UploadFile = File(...)):
+    """
+    Upload GSTIN search JSON, taxpayer Excel/CSV, or REG-06 PDF.
+    Auto-extracts legal name, trade name, address components, PIN, state, status, constitution.
+    Intelligently splits legal name > 40 chars into name1 and name2.
+    """
+    content = await file.read()
+    filename = (file.filename or "").lower()
+
+    extracted: Dict[str, Any] = {}
+
+    if filename.endswith(".json"):
+        try:
+            data = json.loads(content.decode("utf-8"))
+            # Handles standard GST portal API response structure
+            legal_name = data.get("lgnm") or data.get("legal_name") or data.get("trade_name") or ""
+            trade_name = data.get("tradeNam") or data.get("trade_name") or ""
+            gstin = data.get("gstin") or data.get("gstinId") or ""
+            status = data.get("sts") or data.get("status") or "Active"
+            reg_date = data.get("rgdt") or data.get("reg_date") or ""
+            constitution = data.get("ctb") or data.get("constitution") or ""
+
+            # Address components
+            pradr = data.get("pradr") or {}
+            addr = pradr.get("addr") or {}
+            bno = addr.get("bno") or addr.get("door_no") or ""
+            flno = addr.get("flno") or ""
+            street = addr.get("st") or addr.get("street") or ""
+            district = addr.get("dst") or addr.get("district") or ""
+            city = addr.get("city") or district or ""
+            pincode = addr.get("pncd") or addr.get("pincode") or ""
+
+            # Intelligent name split if > 40 chars
+            if len(legal_name) > 40:
+                words = legal_name.split()
+                name1 = ""
+                name2 = ""
+                for w in words:
+                    if len(name1) + len(w) + 1 <= 40:
+                        name1 = f"{name1} {w}".strip()
+                    else:
+                        name2 = f"{name2} {w}".strip()
+            else:
+                name1 = legal_name
+                name2 = trade_name
+
+            extracted = {
+                "name1": name1[:40],
+                "name2": name2[:40],
+                "gstin": gstin.upper(),
+                "pan": gstin[2:12].upper() if len(gstin) >= 12 else "",
+                "region": gstin[:2] if len(gstin) >= 2 else "29",
+                "gst_status": status,
+                "gst_reg_date": reg_date,
+                "constitution": constitution,
+                "house_no": f"{bno} {flno}".strip()[:20],
+                "street": street[:60],
+                "district": district[:40],
+                "city": city[:40],
+                "postal_code": pincode[:6],
+                "search_term": (name1.split()[0] if name1 else "")[:20].upper(),
+            }
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to parse GST JSON: {str(e)}")
+
+    elif filename.endswith(".pdf"):
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(content))
+            text_pages = " ".join([page.extract_text() or "" for page in reader.pages])
+
+            # Extract GSTIN via Regex
+            gst_match = re.search(r"\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", text_pages)
+            gstin = gst_match.group(1) if gst_match else ""
+
+            # Extract Legal Name
+            name_match = re.search(r"Legal Name\s*[:\-]?\s*([A-Za-z0-9\s,\.\-&]+)", text_pages, re.I)
+            legal_name = name_match.group(1).strip() if name_match else ""
+
+            # Extract Constitution
+            const_match = re.search(r"Constitution of Business\s*[:\-]?\s*([A-Za-z0-9\s,\.\-&]+)", text_pages, re.I)
+            constitution = const_match.group(1).strip() if const_match else ""
+
+            # Extract PIN code
+            pin_match = re.search(r"\b([1-9][0-9]{5})\b", text_pages)
+            pin = pin_match.group(1) if pin_match else ""
+
+            # Split name if > 40 chars
+            if len(legal_name) > 40:
+                words = legal_name.split()
+                name1, name2 = "", ""
+                for w in words:
+                    if len(name1) + len(w) + 1 <= 40:
+                        name1 = f"{name1} {w}".strip()
+                    else:
+                        name2 = f"{name2} {w}".strip()
+            else:
+                name1 = legal_name
+                name2 = ""
+
+            extracted = {
+                "name1": name1[:40],
+                "name2": name2[:40],
+                "gstin": gstin,
+                "pan": gstin[2:12].upper() if len(gstin) >= 12 else "",
+                "region": gstin[:2] if len(gstin) >= 2 else "29",
+                "constitution": constitution,
+                "postal_code": pin,
+                "search_term": (name1.split()[0] if name1 else "")[:20].upper(),
+            }
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to parse REG-06 PDF: {str(e)}")
+
+    else:
+        raise HTTPException(status_code=400, detail="Supported formats for GST portal ingestion are .json and .pdf")
+
+    return {"status": "success", "extracted": extracted}
+
+
+# ===================================================================== #
+# Document Upload & OCR Text Extraction
+# ===================================================================== #
+@router.post("/requests/{id}/documents/{doc_type}")
+async def upload_customer_document(
+    id: int,
+    doc_type: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Upload document copy (GST, PAN, INC, Cheque, MSME).
+    Verifies magic bytes, reads text with PyPDF, and validates against customer data.
+    """
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    # Magic byte verification
+    is_pdf = content.startswith(b"%PDF")
+    is_png = content.startswith(b"\x89PNG")
+    is_jpg = content.startswith(b"\xff\xd8")
+    if not (is_pdf or is_png or is_jpg):
+        raise HTTPException(status_code=400, detail="Invalid file format (only PDF, PNG, and JPG allowed)")
+
+    sha256 = hashlib.sha256(content).hexdigest()
+    ext = ".pdf" if is_pdf else (".png" if is_png else ".jpg")
+    storage_name = f"req_{id}_{doc_type}_{sha256[:10]}{ext}"
+    storage_path = os.path.join(UPLOAD_BASE, storage_name)
+
+    with open(storage_path, "wb") as f:
+        f.write(content)
+
+    # Verification Note
+    extract_note = "Document stored successfully."
+    note_kind = "ok"
+
+    # Get customer PAN & GSTIN for cross-verification
+    req_row = db.execute(text("SELECT gstin, pan, ifsc FROM customer_requests WHERE id = :id"), {"id": id}).mappings().first()
+    expected_pan = (req_row.get("pan") or "").upper() if req_row else ""
+    expected_gstin = (req_row.get("gstin") or "").upper() if req_row else ""
+    expected_ifsc = (req_row.get("ifsc") or "").upper() if req_row else ""
+
+    if is_pdf:
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(content))
+            extracted_text = " ".join([p.extract_text() or "" for p in reader.pages]).upper()
+            if doc_type == "pan_cert" and expected_pan:
+                if expected_pan in extracted_text:
+                    extract_note = f"Verified: PAN {expected_pan} matched in document text."
+                    note_kind = "ok"
+                else:
+                    extract_note = f"Warning: PAN {expected_pan} not detected in text layer (scanned or needs manual review)."
+                    note_kind = "warn"
+            elif doc_type == "gst_cert" and expected_gstin:
+                if expected_gstin in extracted_text:
+                    extract_note = f"Verified: GSTIN {expected_gstin} matched in document text."
+                    note_kind = "ok"
+                else:
+                    extract_note = f"Warning: GSTIN {expected_gstin} not detected in text layer."
+                    note_kind = "warn"
+            elif doc_type == "cheque" and expected_ifsc:
+                if expected_ifsc in extracted_text:
+                    extract_note = f"Verified: IFSC {expected_ifsc} found on cheque text."
+                    note_kind = "ok"
+                else:
+                    extract_note = "Scanned cheque image uploaded; manual review required."
+                    note_kind = "warn"
+        except Exception:
+            extract_note = "Text extraction skipped (scanned PDF); manual review required."
+            note_kind = "warn"
+    else:
+        extract_note = "Image uploaded; visual verification required."
+        note_kind = "warn"
+
+    # Remove existing doc of same type for this request
+    db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt"), {"id": id, "dt": doc_type})
+
+    # Insert document record
+    insert_sql = text("""
+        INSERT INTO customer_documents (
+            request_id, doc_type, file_name, content_type, size_bytes,
+            sha256, storage_path, extract_note, note_kind
+        ) VALUES (
+            :id, :dt, :fn, :ct, :sz, :sha, :sp, :note, :kind
+        )
+    """)
+    db.execute(insert_sql, {
+        "id": id,
+        "dt": doc_type,
+        "fn": file.filename or storage_name,
+        "ct": file.content_type,
+        "sz": len(content),
+        "sha": sha256,
+        "sp": storage_path,
+        "note": extract_note,
+        "kind": note_kind
+    })
+    db.commit()
+
+    return {
+        "status": "success",
+        "doc_type": doc_type,
+        "extract_note": extract_note,
+        "note_kind": note_kind
+    }
+
+
+@router.get("/requests/{id}/documents/{doc_id}/file")
+def download_customer_document(id: int, doc_id: int, db: Session = Depends(get_db)):
+    """Download an uploaded customer document."""
+    doc = db.execute(
+        text("SELECT storage_path, file_name, content_type FROM customer_documents WHERE id = :doc_id AND request_id = :id"),
+        {"doc_id": doc_id, "id": id}
+    ).mappings().first()
+    if not doc or not os.path.exists(doc["storage_path"]):
+        raise HTTPException(status_code=404, detail="File not found")
+
+    return FileResponse(
+        doc["storage_path"],
+        filename=doc["file_name"],
+        media_type=doc["content_type"] or "application/octet-stream"
+    )
+
+
+@router.delete("/requests/{id}/documents/{doc_id}")
+def delete_customer_document(id: int, doc_id: int, db: Session = Depends(get_db)):
+    """Delete a customer document."""
+    doc = db.execute(
+        text("SELECT storage_path FROM customer_documents WHERE id = :doc_id AND request_id = :id"),
+        {"doc_id": doc_id, "id": id}
+    ).mappings().first()
+    if doc and os.path.exists(doc["storage_path"]):
+        try:
+            os.remove(doc["storage_path"])
+        except Exception:
+            pass
+
+    db.execute(text("DELETE FROM customer_documents WHERE id = :doc_id AND request_id = :id"), {"doc_id": doc_id, "id": id})
+    db.commit()
+    return {"status": "success", "message": "Document deleted"}
+
+
+# ===================================================================== #
+# SAP Technical CSV / JSON Export
+# ===================================================================== #
+@router.get("/requests/{id}/export")
+def export_customer_request_sap(
+    id: int,
+    format: str = Query("csv", regex="^(csv|json)$"),
+    db: Session = Depends(get_db)
+):
+    """Export customer master request tagged with exact SAP technical table-field keys."""
+    req_data = get_customer_request(id, db)
+    comp = req_data.get("company_code_data") or {}
+    sales = req_data.get("sales_area_data") or {}
+
+    sap_fields = {
+        # General & Address (BUT000 / ADRC)
+        "BUT000-BU_GROUP": req_data.get("bp_grouping"),
+        "BUT000-TYPE": req_data.get("bp_category"),
+        "BUT000-TITLE": req_data.get("title"),
+        "BUT000-NAME_ORG1": req_data.get("name1"),
+        "BUT000-NAME_ORG2": req_data.get("name2"),
+        "BUT000-BU_SORT1": req_data.get("search_term"),
+        "BUT000-LANGU_CORR": req_data.get("language"),
+        "ADRC-HOUSE_NUM1": req_data.get("house_no"),
+        "ADRC-STREET": req_data.get("street"),
+        "ADRC-STR_SUPPL1": req_data.get("street2"),
+        "ADRC-CITY1": req_data.get("city"),
+        "ADRC-CITY2": req_data.get("district"),
+        "ADRC-POST_CODE1": req_data.get("postal_code"),
+        "ADRC-COUNTRY": req_data.get("country"),
+        "ADRC-REGION": req_data.get("region"),
+        "ADRC-TEL_NUMBER": req_data.get("phone") or req_data.get("mobile"),
+        "ADRC-SMTP_ADDR": req_data.get("email"),
+        # Tax (DFKKBPTAXNUM / J_1IPANNO)
+        "DFKKBPTAXNUM-TAXNUM": req_data.get("gstin"),
+        "J_1IPANNO": req_data.get("pan"),
+        # Finance - FLCU00 (KNB1 / KNBW)
+        "KNB1-BUKRS": comp.get("company_code"),
+        "KNB1-AKONT": comp.get("recon_account"),
+        "KNB1-ZTERM": comp.get("fin_pay_terms"),
+        "KNB1-ZWELS": comp.get("pay_methods"),
+        "KNB1-ZUAWA": comp.get("sort_key"),
+        "KNB1-TOGRU": comp.get("tol_group"),
+        # Sales Area - FLCU01 (KNVV)
+        "KNVV-VKORG": sales.get("sales_org"),
+        "KNVV-VTWEG": sales.get("dist_channel"),
+        "KNVV-SPART": sales.get("division"),
+        "KNVV-WAERS": sales.get("currency"),
+        "KNVV-KALKS": sales.get("pricing_proc"),
+        "KNVV-VWERK": sales.get("del_plant"),
+        "KNVV-VSBED": sales.get("ship_cond"),
+        "KNVV-INCO1": sales.get("inco1"),
+        "KNVV-INCO2": sales.get("inco2"),
+        "KNVV-ZTERM": sales.get("sales_pay_terms"),
+        "KNVV-KTGRD": sales.get("acct_assign"),
+        # Bank (LFBK / BUT0BK)
+        "BUT0BK-BANKS": req_data.get("bank_country"),
+        "BUT0BK-BANKL": req_data.get("ifsc"),
+        "BUT0BK-BANKN": req_data.get("bank_acct"),
+        "BUT0BK-KOINH": req_data.get("acct_holder"),
+    }
+
+    if format.lower() == "json":
+        return Response(
+            content=json.dumps(sap_fields, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f"attachment; filename={req_data.get('request_no')}_SAP_CMR.json"}
+        )
+
+    # CSV Format
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["SAP_TECHNICAL_FIELD", "DESCRIPTION", "FIELD_VALUE"])
+    for k, v in sap_fields.items():
+        writer.writerow([k, "", v or ""])
+
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={req_data.get('request_no')}_SAP_CMR.csv"}
+    )
+

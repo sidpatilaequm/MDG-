@@ -1,0 +1,163 @@
+/* Single-file drag-and-drop upload card -- visual pattern ported from the become-a-supplier flow
+ * (src/components/supplier/components/DocCard.jsx + supplier-form.css's .doc/.drop/.filerow
+ * rules), self-contained here since that CSS's custom properties are scoped to .supplier-page
+ * and this card is used outside it (Service Entry Sheets today, anywhere else later). */
+
+.doc-upload {
+  --doc-ink: #1b2a32;
+  --doc-ink-soft: #5b6b72;
+  --doc-line: #dee4e6;
+  --doc-pine: #293383;
+  --doc-pine-soft: #eef0fb;
+  --doc-red: #c81017;
+  --doc-red-soft: #fdeceb;
+
+  border: 1px solid var(--doc-line);
+  border-radius: 12px;
+  padding: 15px 16px;
+  margin-bottom: 12px;
+  color: var(--doc-ink);
+}
+
+.doc-upload.has-file {
+  border-color: #a3dde1;
+  background: #fbfdfc;
+}
+
+/* Used when two or more cards sit side by side (e.g. Proof + Invoice in one row) -- a fixed,
+ * near-square footprint instead of the default short, full-width strip. */
+.doc-upload.square {
+  display: flex;
+  flex-direction: column;
+  min-height: 190px;
+}
+
+.doc-upload.square .doc-upload-drop {
+  flex: 1;
+  flex-direction: column;
+  text-align: center;
+}
+
+.doc-upload.square .doc-upload-row {
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+}
+
+.doc-upload.square .doc-upload-acts {
+  margin-left: 0;
+}
+
+.doc-upload.over {
+  border-color: var(--doc-pine);
+  background: var(--doc-pine-soft);
+}
+
+.doc-upload .doc-upload-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: flex-start;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.doc-upload .doc-upload-label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.doc-upload .doc-upload-hint {
+  font-size: 11.5px;
+  color: var(--doc-ink-soft);
+  margin-top: 1px;
+}
+
+.doc-upload label.doc-upload-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px dashed var(--doc-line);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--doc-ink-soft);
+  cursor: pointer;
+  margin: 0;
+  background: #fcfdfd;
+}
+
+.doc-upload label.doc-upload-drop:hover,
+.doc-upload label.doc-upload-drop:focus-within {
+  border-color: var(--doc-ink);
+  color: var(--doc-ink);
+}
+
+.doc-upload label.doc-upload-drop input {
+  display: none;
+}
+
+.doc-upload .doc-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #fff;
+  border: 1px solid var(--doc-line);
+  border-radius: 8px;
+  padding: 8px 11px;
+}
+
+.doc-upload .doc-upload-row.pending {
+  background: var(--doc-pine-soft);
+  border-style: dashed;
+}
+
+.doc-upload .doc-upload-icon {
+  width: 26px;
+  height: 32px;
+  border: 1px solid var(--doc-line);
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: var(--doc-pine);
+  background: var(--doc-pine-soft);
+  flex: none;
+}
+
+.doc-upload .doc-upload-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.doc-upload .doc-upload-meta {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  color: var(--doc-ink-soft);
+}
+
+.doc-upload .doc-upload-pending-note {
+  font-size: 11px;
+  color: var(--doc-pine);
+  font-style: italic;
+}
+
+.doc-upload .doc-upload-acts {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.doc-upload .doc-upload-error {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--doc-red);
+}

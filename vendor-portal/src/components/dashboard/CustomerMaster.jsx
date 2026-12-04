@@ -1,0 +1,2012 @@
+import React, { useState, useEffect, useRef } from 'react';
+import axios from 'axios';
+
+// Indian GST State Codes
+const GST_STATES = {
+  "01": "01 — Jammu & Kashmir", "02": "02 — Himachal Pradesh", "03": "03 — Punjab", "04": "04 — Chandigarh",
+  "05": "05 — Uttarakhand", "06": "06 — Haryana", "07": "07 — Delhi", "08": "08 — Rajasthan",
+  "09": "09 — Uttar Pradesh", "10": "10 — Bihar", "11": "11 — Sikkim", "12": "12 — Arunachal Pradesh",
+  "13": "13 — Nagaland", "14": "14 — Manipur", "15": "15 — Mizoram", "16": "16 — Tripura",
+  "17": "17 — Meghalaya", "18": "18 — Assam", "19": "19 — West Bengal", "20": "20 — Jharkhand",
+  "21": "21 — Odisha", "22": "22 — Chhattisgarh", "23": "23 — Madhya Pradesh", "24": "24 — Gujarat",
+  "26": "26 — Dadra & Nagar Haveli", "27": "27 — Maharashtra", "29": "29 — Karnataka",
+  "30": "30 — Goa", "31": "31 — Lakshadweep", "32": "32 — Kerala", "33": "33 — Tamil Nadu",
+  "34": "34 — Puducherry", "35": "35 — Andaman & Nicobar", "36": "36 — Telangana",
+  "37": "37 — Andhra Pradesh", "38": "38 — Ladakh"
+};
+
+const MOD36_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+function computeGstCheckDigit(gstin14) {
+  if (!gstin14 || gstin14.length !== 14) return null;
+  let factor = 1;
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const char = gstin14[i].toUpperCase();
+    const codePoint = MOD36_CHARS.indexOf(char);
+    if (codePoint === -1) return null;
+    factor = factor === 1 ? 2 : 1;
+    const prod = codePoint * factor;
+    sum += Math.floor(prod / 36) + (prod % 36);
+  }
+  const checkCode = (36 - (sum % 36)) % 36;
+  return MOD36_CHARS[checkCode];
+}
+
+export default function CustomerMaster({ onBack }) {
+  const [view, setView] = useState('list'); // 'list' | 'detail'
+  const [requests, setRequests] = useState([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  // Multi-select & Delete State
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [showBatchDeleteModal, setShowBatchDeleteModal] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // Active Request State
+  const [currentId, setCurrentId] = useState(null);
+  const [currentReq, setCurrentReq] = useState(null);
+  const [activeTab, setActiveTab] = useState('1');
+  const [autosaveStatus, setAutosaveStatus] = useState('All changes saved');
+  const [gstImporting, setGstImporting] = useState(false);
+  const [gstHighlightFields, setGstHighlightFields] = useState([]);
+  const [uploadingDoc, setUploadingDoc] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [meta, setMeta] = useState(null);
+  const [toastMsg, setToastMsg] = useState(null);
+
+  // Debounced Autosave ref
+  const autosaveTimerRef = useRef(null);
+
+  // Load Metadata
+  useEffect(() => {
+    axios.get('/api/customer-master/meta')
+      .then(res => setMeta(res.data))
+      .catch(err => console.error("Failed to load customer metadata:", err));
+  }, []);
+
+  // Load Requests List
+  const loadRequests = () => {
+    setLoadingList(true);
+    axios.get('/api/customer-master/requests', {
+      params: { q: searchQuery, status: statusFilter }
+    })
+      .then(res => setRequests(res.data || []))
+      .catch(err => console.error("Failed to load requests:", err))
+      .finally(() => setLoadingList(false));
+  };
+
+  useEffect(() => {
+    if (view === 'list') {
+      loadRequests();
+    }
+  }, [view, statusFilter]);
+
+  // Handle Search submit
+  const handleSearch = (e) => {
+    e.preventDefault();
+    loadRequests();
+  };
+
+  // Open Request
+  const openRequest = (id) => {
+    setCurrentId(id);
+    setView('detail');
+    setActiveTab('1');
+    setAutosaveStatus('Loading...');
+    axios.get(`/api/customer-master/requests/${id}`)
+      .then(res => {
+        setCurrentReq(res.data);
+        setAutosaveStatus('All changes saved');
+      })
+      .catch(err => {
+        console.error("Failed to load request:", err);
+        setAutosaveStatus('Error loading request');
+      });
+  };
+
+  // Create New Request
+  const handleCreateNew = () => {
+    setLoadingList(true);
+    axios.post('/api/customer-master/requests')
+      .then(res => {
+        if (res.data?.id) {
+          openRequest(res.data.id);
+        }
+      })
+      .catch(err => {
+        console.error("Failed to create request:", err);
+        alert("Failed to create new customer request.");
+      })
+      .finally(() => setLoadingList(false));
+  };
+
+  // Delete single request
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    axios.delete(`/api/customer-master/requests/${deleteTarget.id}?force=true`)
+      .then(res => {
+        setToastMsg(res.data?.message || 'Customer request deleted successfully');
+        setDeleteTarget(null);
+        setSelectedIds(prev => prev.filter(id => id !== deleteTarget.id));
+        if (view === 'detail') {
+          setView('list');
+          setCurrentReq(null);
+          setCurrentId(null);
+        }
+        loadRequests();
+        setTimeout(() => setToastMsg(null), 5000);
+      })
+      .catch(err => {
+        console.error("Delete failed:", err);
+        alert(err.response?.data?.detail || "Failed to delete customer request");
+      })
+      .finally(() => setDeleting(false));
+  };
+
+  // Batch delete selected requests
+  const confirmBatchDelete = () => {
+    if (selectedIds.length === 0) return;
+    setDeleting(true);
+    axios.post('/api/customer-master/requests/batch-delete', { ids: selectedIds, force: true })
+      .then(res => {
+        setToastMsg(`Successfully deleted ${res.data?.deleted_count || selectedIds.length} customer request(s)`);
+        setShowBatchDeleteModal(false);
+        setSelectedIds([]);
+        loadRequests();
+        setTimeout(() => setToastMsg(null), 5000);
+      })
+      .catch(err => {
+        console.error("Batch delete failed:", err);
+        alert(err.response?.data?.detail || "Failed to delete selected requests");
+      })
+      .finally(() => setDeleting(false));
+  };
+
+  const handleToggleSelectAll = (e) => {
+    if (e.target.checked) {
+      setSelectedIds(requests.map(r => r.id));
+    } else {
+      setSelectedIds([]);
+    }
+  };
+
+  const handleToggleSelectOne = (id, e) => {
+    e.stopPropagation();
+    setSelectedIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  // Trigger Autosave
+  const triggerAutosave = (updated) => {
+    setCurrentReq(updated);
+    setAutosaveStatus('Saving...');
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+    }
+    autosaveTimerRef.current = setTimeout(() => {
+      const payload = {
+        general: {
+          bp_grouping: updated.bp_grouping,
+          bp_category: updated.bp_category,
+          title: updated.title,
+          name1: updated.name1,
+          name2: updated.name2,
+          search_term: updated.search_term,
+          language: updated.language,
+          house_no: updated.house_no,
+          street: updated.street,
+          street2: updated.street2,
+          district: updated.district,
+          city: updated.city,
+          postal_code: updated.postal_code,
+          country: updated.country,
+          region: updated.region,
+          phone: updated.phone,
+          mobile: updated.mobile,
+          email: updated.email,
+          gstin: updated.gstin,
+          pan: updated.pan,
+          gst_reg_type: updated.gst_reg_type,
+          gst_status: updated.gst_status,
+          gst_reg_date: updated.gst_reg_date,
+          constitution: updated.constitution,
+          cin: updated.cin,
+          udyam: updated.udyam,
+          msme_type: updated.msme_type,
+          bank_country: updated.bank_country,
+          ifsc: updated.ifsc,
+          bank_acct: updated.bank_acct,
+          acct_holder: updated.acct_holder,
+          bank_name: updated.bank_name
+        },
+        company_code: updated.company_code_data,
+        sales_area: updated.sales_area_data,
+        tax_classifications: updated.tax_classifications
+      };
+
+      axios.put(`/api/customer-master/requests/${updated.id}`, payload)
+        .then(() => {
+          // Re-fetch computed validation issues
+          axios.get(`/api/customer-master/requests/${updated.id}`)
+            .then(res => {
+              setCurrentReq(prev => ({
+                ...prev,
+                validation_issues: res.data.validation_issues,
+                tab_issue_counts: res.data.tab_issue_counts
+              }));
+              setAutosaveStatus('All changes saved');
+            });
+        })
+        .catch(err => {
+          console.error("Autosave failed:", err);
+          setAutosaveStatus('Autosave failed');
+        });
+    }, 700);
+  };
+
+  // Field change helper
+  const handleFieldChange = (section, field, value) => {
+    if (!currentReq) return;
+    let updated;
+    if (section === 'general') {
+      updated = { ...currentReq, [field]: value };
+      // Auto PAN from GSTIN
+      if (field === 'gstin' && value && value.length >= 12) {
+        updated.pan = value.substring(2, 12).toUpperCase();
+        updated.region = value.substring(0, 2);
+      }
+      // Auto search term
+      if (field === 'name1' && (!currentReq.search_term || currentReq.search_term === (currentReq.name1 || '').split(' ')[0])) {
+        updated.search_term = (value || '').split(' ')[0].substring(0, 20).toUpperCase();
+      }
+    } else if (section === 'company_code') {
+      updated = {
+        ...currentReq,
+        company_code_data: { ...(currentReq.company_code_data || {}), [field]: value }
+      };
+    } else if (section === 'sales_area') {
+      updated = {
+        ...currentReq,
+        sales_area_data: { ...(currentReq.sales_area_data || {}), [field]: value }
+      };
+    }
+    triggerAutosave(updated);
+  };
+
+  // GST Portal File Upload Parser
+  const handleGstFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    setGstImporting(true);
+
+    axios.post('/api/customer-master/gst/parse', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    })
+      .then(res => {
+        if (res.data?.extracted) {
+          const ext = res.data.extracted;
+          const updated = { ...currentReq, ...ext };
+          setGstHighlightFields(Object.keys(ext));
+          triggerAutosave(updated);
+          setToastMsg('GST file parsed! Matching fields auto-populated and highlighted.');
+          setTimeout(() => setToastMsg(null), 5000);
+        }
+      })
+      .catch(err => {
+        console.error("GST parse error:", err);
+        alert(err.response?.data?.detail || "Failed to parse GST file.");
+      })
+      .finally(() => {
+        setGstImporting(false);
+        e.target.value = '';
+      });
+  };
+
+  // Document Upload
+  const handleDocUpload = (docType, file) => {
+    if (!file || !currentReq) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    setUploadingDoc(docType);
+
+    axios.post(`/api/customer-master/requests/${currentReq.id}/documents/${docType}`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    })
+      .then(res => {
+        // Reload request to get updated documents list and issues
+        axios.get(`/api/customer-master/requests/${currentReq.id}`)
+          .then(r => {
+            setCurrentReq(r.data);
+            setToastMsg(`Uploaded ${docType} successfully: ${res.data?.extract_note || 'Verified'}`);
+            setTimeout(() => setToastMsg(null), 5000);
+          });
+      })
+      .catch(err => {
+        console.error("Doc upload error:", err);
+        alert(err.response?.data?.detail || "Failed to upload document.");
+      })
+      .finally(() => setUploadingDoc(null));
+  };
+
+  // Submit Request
+  const handleSubmit = () => {
+    if (!currentReq) return;
+    setSubmitting(true);
+    axios.post(`/api/customer-master/requests/${currentReq.id}/submit`)
+      .then(() => {
+        alert("Request successfully submitted for Master Data review!");
+        openRequest(currentReq.id);
+      })
+      .catch(err => {
+        const issues = err.response?.data?.detail?.issues || [];
+        const msg = err.response?.data?.detail?.message || "Validation failed.";
+        alert(`${msg}\n` + issues.map(i => `• [Tab ${i.tab}] ${i.message}`).join('\n'));
+      })
+      .finally(() => setSubmitting(false));
+  };
+
+  // Status Change (Approver / Admin)
+  const handleStatusChange = (newStatus, bpNo = null) => {
+    if (!currentReq) return;
+    axios.post(`/api/customer-master/requests/${currentReq.id}/status`, {
+      status: newStatus,
+      sap_bp_number: bpNo
+    })
+      .then(() => {
+        alert(`Request status updated to ${newStatus}`);
+        openRequest(currentReq.id);
+      })
+      .catch(err => alert("Failed to update status: " + (err.response?.data?.detail || err.message)));
+  };
+
+  // Export File (CSV / JSON)
+  const handleExport = (fmt) => {
+    if (!currentReq) return;
+    window.open(`/api/customer-master/requests/${currentReq.id}/export?format=${fmt}`, '_blank');
+  };
+
+  // Total Issues Count
+  const totalIssues = currentReq?.validation_issues?.length || 0;
+  const tabCounts = currentReq?.tab_issue_counts || {};
+
+  // Live GSTIN checksum check
+  const gstinVal = currentReq?.gstin || '';
+  const isGstinChecksumOk = gstinVal.length === 15 && computeGstCheckDigit(gstinVal.substring(0, 14)) === gstinVal[14];
+
+  // ===================================================================== //
+  // Reusable Modals & Alerts
+  // ===================================================================== //
+  const renderModals = () => (
+    <>
+      {/* Toast Alert */}
+      {toastMsg && (
+        <div className="position-fixed top-0 end-0 p-3" style={{ zIndex: 10900 }}>
+          <div className="alert alert-success shadow-lg border-0 d-flex align-items-center gap-2 py-2 px-3 rounded-3">
+            <i className="fas fa-check-circle fs-5 text-success"></i>
+            <span className="fw-medium text-dark">{toastMsg}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Single Confirmation Modal */}
+      {deleteTarget && (
+        <div className="modal show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 10500 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+              <div className="modal-header bg-danger text-white border-0 py-3 px-4">
+                <h5 className="modal-title fw-bold d-flex align-items-center gap-2 mb-0">
+                  <i className="fas fa-trash-alt"></i>
+                  <span>Delete Customer Request</span>
+                </h5>
+                <button
+                  type="button"
+                  className="btn-close btn-close-white"
+                  onClick={() => !deleting && setDeleteTarget(null)}
+                  disabled={deleting}
+                ></button>
+              </div>
+              <div className="modal-body p-4">
+                <p className="text-dark mb-3">
+                  Are you sure you want to permanently delete customer request <strong>{deleteTarget.request_no}</strong>?
+                </p>
+                <div className="bg-light p-3 rounded-3 mb-3 border">
+                  <div className="small text-muted mb-1">Customer / Entity:</div>
+                  <div className="fw-semibold text-dark">{deleteTarget.name1 || <span className="text-muted fst-italic">Unnamed draft</span>}</div>
+                  {deleteTarget.gstin && <div className="small text-muted mt-1">GSTIN: <span className="font-monospace">{deleteTarget.gstin}</span></div>}
+                  <div className="small text-muted mt-1">Status: <span className="badge bg-secondary">{deleteTarget.status}</span></div>
+                </div>
+                <div className="alert alert-warning py-2 px-3 small d-flex align-items-center gap-2 mb-0">
+                  <i className="fas fa-exclamation-triangle text-warning"></i>
+                  <span>All general, tax, finance, and document records for this request will be permanently removed.</span>
+                </div>
+              </div>
+              <div className="modal-footer border-0 bg-light px-4 py-3">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary px-3"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger px-4 fw-semibold d-flex align-items-center gap-2"
+                  onClick={confirmDelete}
+                  disabled={deleting}
+                >
+                  {deleting ? (
+                    <>
+                      <span className="spinner-border spinner-border-sm" role="status"></span>
+                      <span>Deleting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <i className="fas fa-trash-alt"></i>
+                      <span>Yes, Delete</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Delete Confirmation Modal */}
+      {showBatchDeleteModal && (
+        <div className="modal show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 10500 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+              <div className="modal-header bg-danger text-white border-0 py-3 px-4">
+                <h5 className="modal-title fw-bold d-flex align-items-center gap-2 mb-0">
+                  <i className="fas fa-trash-alt"></i>
+                  <span>Delete {selectedIds.length} Selected Requests</span>
+                </h5>
+                <button
+                  type="button"
+                  className="btn-close btn-close-white"
+                  onClick={() => !deleting && setShowBatchDeleteModal(false)}
+                  disabled={deleting}
+                ></button>
+              </div>
+              <div className="modal-body p-4">
+                <p className="text-dark mb-3">
+                  Are you sure you want to permanently delete <strong>{selectedIds.length}</strong> selected customer requests?
+                </p>
+                <div className="alert alert-warning py-2 px-3 small d-flex align-items-center gap-2 mb-0">
+                  <i className="fas fa-exclamation-triangle text-warning"></i>
+                  <span>All selected customer master requests, associated child records, and documents will be deleted. This action cannot be undone.</span>
+                </div>
+              </div>
+              <div className="modal-footer border-0 bg-light px-4 py-3">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary px-3"
+                  onClick={() => setShowBatchDeleteModal(false)}
+                  disabled={deleting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger px-4 fw-semibold d-flex align-items-center gap-2"
+                  onClick={confirmBatchDelete}
+                  disabled={deleting}
+                >
+                  {deleting ? (
+                    <>
+                      <span className="spinner-border spinner-border-sm" role="status"></span>
+                      <span>Deleting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <i className="fas fa-trash-alt"></i>
+                      <span>Delete All Selected</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  // ===================================================================== //
+  // Render: Requests List View (Screenshot 3)
+  // ===================================================================== //
+  if (view === 'list') {
+    return (
+      <div className="container-fluid py-4 px-4 bg-light min-vh-100">
+        {renderModals()}
+
+        {/* Top Header */}
+        <div className="d-flex justify-content-between align-items-center mb-3">
+          <div>
+            <button
+              type="button"
+              className="btn btn-link text-decoration-none text-muted p-0 mb-1 d-flex align-items-center gap-1"
+              onClick={onBack}
+            >
+              <i className="fas fa-arrow-left"></i>
+              <span>Back</span>
+            </button>
+            <h2 className="fw-bold mb-1 text-dark" style={{ letterSpacing: '-0.02em' }}>
+              Customer master requests
+            </h2>
+            <p className="text-muted small mb-0">
+              Create a customer in SAP: general, tax, finance and sales data with supporting documents.
+            </p>
+          </div>
+          <div>
+            <button
+              type="button"
+              className="btn text-white fw-semibold px-4 py-2"
+              style={{ backgroundColor: '#005A5B', borderRadius: 8 }}
+              onClick={handleCreateNew}
+            >
+              <i className="fas fa-plus me-2"></i>New customer request
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Card */}
+        <div className="card border-0 shadow-sm rounded-3 mb-4">
+          <div className="card-body p-3">
+            <form onSubmit={handleSearch} className="row g-2 align-items-center">
+              <div className="col-md-9">
+                <div className="input-group">
+                  <span className="input-group-text bg-white border-end-0 text-muted">
+                    <i className="fas fa-search"></i>
+                  </span>
+                  <input
+                    type="text"
+                    className="form-control border-start-0 ps-0"
+                    placeholder="Search by name, GSTIN or request number (e.g. Lakshmi or 29AAKCL)"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="col-md-3 d-flex gap-2">
+                <select
+                  className="form-select"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="SUBMITTED">Submitted</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="CREATED_IN_SAP">Created in SAP</option>
+                </select>
+                <button type="submit" className="btn btn-outline-secondary px-3">
+                  Search
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        {/* Batch Selection Action Bar */}
+        {selectedIds.length > 0 && (
+          <div className="alert alert-light border border-danger-subtle d-flex justify-content-between align-items-center mb-3 py-2 px-3 rounded-3 shadow-sm">
+            <span className="fw-semibold text-dark small d-flex align-items-center gap-2">
+              <i className="fas fa-check-circle text-primary"></i>
+              {selectedIds.length} request{selectedIds.length > 1 ? 's' : ''} selected
+            </span>
+            <div className="d-flex gap-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={() => setSelectedIds([])}
+              >
+                Clear selection
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger d-flex align-items-center gap-1 px-3 fw-medium"
+                onClick={() => setShowBatchDeleteModal(true)}
+              >
+                <i className="fas fa-trash-alt me-1"></i>
+                <span>Delete selected ({selectedIds.length})</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Table Card */}
+        <div className="card border-0 shadow-sm rounded-3 overflow-hidden">
+          <div className="table-responsive">
+            <table className="table table-hover align-middle mb-0">
+              <thead className="table-light text-uppercase small text-muted" style={{ fontSize: '11px', letterSpacing: '0.04em' }}>
+                <tr>
+                  <th className="ps-4 py-3" style={{ width: '44px' }}>
+                    <input
+                      type="checkbox"
+                      className="form-check-input"
+                      checked={requests.length > 0 && selectedIds.length === requests.length}
+                      onChange={handleToggleSelectAll}
+                      aria-label="Select all requests"
+                    />
+                  </th>
+                  <th className="py-3">REQUEST</th>
+                  <th className="py-3">CUSTOMER</th>
+                  <th className="py-3">GSTIN</th>
+                  <th className="py-3">CITY</th>
+                  <th className="py-3">STATUS</th>
+                  <th className="py-3">UPDATED</th>
+                  <th className="pe-4 py-3 text-end">ACTION</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {loadingList ? (
+                  <tr>
+                    <td colSpan="8" className="text-center py-5 text-muted">
+                      <div className="spinner-border spinner-border-sm text-primary me-2"></div>
+                      Loading customer requests...
+                    </td>
+                  </tr>
+                ) : requests.length === 0 ? (
+                  <tr>
+                    <td colSpan="8" className="text-center py-5 text-muted">
+                      <i className="fas fa-id-card fa-3x mb-3 text-secondary d-block opacity-50"></i>
+                      No customer requests found. Click "New customer request" to begin.
+                    </td>
+                  </tr>
+                ) : (
+                  requests.map((r) => {
+                    const isDraft = r.status === 'DRAFT';
+                    const isSubmitted = r.status === 'SUBMITTED';
+                    const isApproved = r.status === 'APPROVED' || r.status === 'CREATED_IN_SAP';
+                    const isSelected = selectedIds.includes(r.id);
+                    return (
+                      <tr
+                        key={r.id}
+                        style={{ cursor: 'pointer' }}
+                        className={isSelected ? 'table-active' : ''}
+                        onClick={() => openRequest(r.id)}
+                      >
+                        <td className="ps-4" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            className="form-check-input"
+                            checked={isSelected}
+                            onChange={(e) => handleToggleSelectOne(r.id, e)}
+                            aria-label={`Select request ${r.request_no}`}
+                          />
+                        </td>
+                        <td className="fw-semibold text-primary">
+                          {r.request_no}
+                        </td>
+                        <td>
+                          <div className="fw-semibold text-dark">
+                            {r.name1 || <span className="text-muted fst-italic">Unnamed draft</span>}
+                          </div>
+                          {r.name2 && <div className="text-muted small">{r.name2}</div>}
+                        </td>
+                        <td className="text-monospace small">
+                          {r.gstin || '—'}
+                        </td>
+                        <td>
+                          {r.city || '—'}
+                        </td>
+                        <td>
+                          <span className={`badge rounded-pill px-2 py-1 fw-semibold ${
+                            isDraft ? 'bg-light text-dark border' :
+                            isSubmitted ? 'bg-info bg-opacity-10 text-info border border-info' :
+                            isApproved ? 'bg-success bg-opacity-10 text-success border border-success' : 'bg-secondary'
+                          }`}>
+                            {r.status === 'CREATED_IN_SAP' ? `SAP: ${r.sap_bp_number || 'Live'}` : r.status}
+                          </span>
+                        </td>
+                        <td className="text-muted small">
+                          {r.updated_at ? new Date(r.updated_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                        </td>
+                        <td className="pe-4 text-end" onClick={(e) => e.stopPropagation()}>
+                          <div className="d-inline-flex align-items-center gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-primary"
+                              onClick={() => openRequest(r.id)}
+                            >
+                              Open &rarr;
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger"
+                              title={`Delete ${r.request_no}`}
+                              onClick={() => setDeleteTarget(r)}
+                            >
+                              <i className="fas fa-trash-alt"></i>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ===================================================================== //
+  // Render: 6-Step Request Form (Screenshots 4 & 5)
+  // ===================================================================== //
+  if (!currentReq) {
+    return (
+      <div className="text-center py-5">
+        <div className="spinner-border text-primary"></div>
+      </div>
+    );
+  }
+
+  const isEditable = currentReq.status === 'DRAFT' || currentReq.status === 'REJECTED';
+
+  return (
+    <div className="container-fluid py-3 px-4 bg-light min-vh-100">
+      {renderModals()}
+
+      {/* Header Bar */}
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <button
+            type="button"
+            className="btn btn-link text-decoration-none text-muted p-0 mb-1 d-flex align-items-center gap-1"
+            onClick={() => setView('list')}
+          >
+            <i className="fas fa-arrow-left"></i>
+            <span>All requests</span>
+          </button>
+          <div className="d-flex align-items-center gap-2">
+            <h3 className="fw-bold mb-0 text-dark">
+              {currentReq.name1 ? currentReq.name1 : 'New customer request'}
+            </h3>
+            <span className="badge bg-secondary bg-opacity-25 text-dark border">
+              {currentReq.request_no} · {currentReq.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Status Pills & Actions */}
+        <div className="d-flex align-items-center gap-3">
+          <button
+            type="button"
+            className="btn btn-outline-danger btn-sm d-flex align-items-center gap-1 px-3"
+            onClick={() => setDeleteTarget(currentReq)}
+            title="Delete this customer request"
+          >
+            <i className="fas fa-trash-alt"></i>
+            <span>Delete request</span>
+          </button>
+          <span className={`badge px-3 py-2 fw-semibold rounded-pill ${
+            totalIssues > 0 ? 'bg-danger bg-opacity-10 text-danger border border-danger' : 'bg-success bg-opacity-10 text-success border border-success'
+          }`}>
+            <i className={`fas ${totalIssues > 0 ? 'fa-exclamation-triangle' : 'fa-check'} me-1`}></i>
+            {totalIssues > 0 ? `${totalIssues} items to fix` : '0 issues — ready'}
+          </span>
+          <span className="text-muted small d-flex align-items-center gap-1">
+            <i className={`fas ${autosaveStatus === 'Saving...' ? 'fa-sync fa-spin text-primary' : 'fa-check text-success'}`}></i>
+            {autosaveStatus}
+          </span>
+        </div>
+      </div>
+
+      {/* 6-Step Horizontal Tabs (Screenshot 4) */}
+      <div className="card border-0 shadow-sm rounded-3 mb-4">
+        <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
+          {[
+            { id: '1', label: '1 General data' },
+            { id: '2', label: '2 Tax & GST' },
+            { id: '3', label: '3 Finance (company code)' },
+            { id: '4', label: '4 Sales area' },
+            { id: '5', label: '5 Bank & documents' },
+            { id: '6', label: '6 Review & export' },
+          ].map(tab => {
+            const count = tabCounts[tab.id] || 0;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`btn btn-sm d-flex align-items-center gap-2 rounded-2 px-3 py-2 fw-semibold ${
+                  isActive ? 'btn-primary' : 'btn-light text-muted'
+                }`}
+                style={isActive ? { backgroundColor: '#005A5B', borderColor: '#005A5B' } : {}}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {count > 0 && (
+                  <span className={`badge rounded-pill ${isActive ? 'bg-white text-danger' : 'bg-danger text-white'}`} style={{ fontSize: 10 }}>
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Content + GST Quick Fill Sidebar */}
+      <div className="row g-4">
+        {/* Left Form Column (Col 8) */}
+        <div className="col-lg-8">
+          <div className="card border-0 shadow-sm rounded-3 p-4">
+            
+            {/* ---------------- TAB 1: GENERAL DATA ---------------- */}
+            {activeTab === '1' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Business partner</h5>
+                <p className="text-muted small mb-3">Organisation-level data shared by all roles.</p>
+
+                <div className="row g-3 mb-4">
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>BP grouping *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT000-BU_GROUP</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.bp_grouping || 'DOM_CUST'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'bp_grouping', e.target.value)}
+                    >
+                      {meta?.picklists?.bp_groupings?.map(b => (
+                        <option key={b.code} value={b.code}>{b.name}</option>
+                      ))}
+                    </select>
+                    <small className="text-muted" style={{ fontSize: 11 }}>Controls number range and customer account group</small>
+                  </div>
+
+                  <div className="col-md-3">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>BP category *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT000-TYPE</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.bp_category || '2'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'bp_category', e.target.value)}
+                    >
+                      <option value="1">1 — Person</option>
+                      <option value="2">2 — Organisation</option>
+                    </select>
+                  </div>
+
+                  <div className="col-md-3">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Title</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT000-TITLE</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.title || 'Company'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'title', e.target.value)}
+                    >
+                      <option value="Company">Company</option>
+                      <option value="M/s">M/s</option>
+                      <option value="Mr.">Mr.</option>
+                      <option value="Ms.">Ms.</option>
+                    </select>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Name 1 (legal name) *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>NAME_ORG1 (max 40)</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      className={`form-control form-control-sm ${gstHighlightFields.includes('name1') ? 'bg-warning bg-opacity-10 border-warning' : ''}`}
+                      placeholder="e.g. Acme Aerospace Industries Private Limited"
+                      value={currentReq.name1 || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'name1', e.target.value)}
+                    />
+                    <div className="d-flex justify-content-between text-muted" style={{ fontSize: 10 }}>
+                      <span>Principal legal title</span>
+                      <span>{(currentReq.name1 || '').length}/40</span>
+                    </div>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Name 2 (trade name)</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>NAME_ORG2 (max 40)</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      className={`form-control form-control-sm ${gstHighlightFields.includes('name2') ? 'bg-warning bg-opacity-10 border-warning' : ''}`}
+                      placeholder="Optional continuation or brand trade name"
+                      value={currentReq.name2 || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'name2', e.target.value)}
+                    />
+                    <div className="d-flex justify-content-between text-muted" style={{ fontSize: 10 }}>
+                      <span>Trade / continuation name</span>
+                      <span>{(currentReq.name2 || '').length}/40</span>
+                    </div>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Search term 1 *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BU_SORT1 (max 20)</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      className="form-control form-control-sm text-uppercase"
+                      placeholder="e.g. ACME"
+                      value={currentReq.search_term || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'search_term', e.target.value.toUpperCase())}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Language *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT000-LANGU_CORR</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.language || 'EN'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'language', e.target.value)}
+                    >
+                      <option value="EN">EN — English</option>
+                      <option value="DE">DE — German</option>
+                      <option value="FR">FR — French</option>
+                    </select>
+                  </div>
+                </div>
+
+                <h5 className="fw-bold mb-1 text-dark mt-4">Address</h5>
+                <p className="text-muted small mb-3">Use the principal place of business shown on the GST registration.</p>
+
+                <div className="row g-3">
+                  <div className="col-md-3">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>House / building no.</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-HOUSE_NUM1</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Plot 42"
+                      value={currentReq.house_no || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'house_no', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-5">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Street *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-STREET (max 60)</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      className="form-control form-control-sm"
+                      placeholder="e.g. KIADB Aerospace SEZ"
+                      value={currentReq.street || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'street', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Street 2 / locality</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-STR_SUPPL1</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Devanahalli"
+                      value={currentReq.street2 || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'street2', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>City *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-CITY1</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Bengaluru"
+                      value={currentReq.city || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'city', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Postal code (PIN) *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-POST_CODE1</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      className="form-control form-control-sm"
+                      placeholder="e.g. 562110"
+                      value={currentReq.postal_code || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'postal_code', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>State / Region *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-REGION</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.region || '29'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'region', e.target.value)}
+                    >
+                      {Object.entries(GST_STATES).map(([k, v]) => (
+                        <option key={k} value={k}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Phone</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-TEL_NUMBER</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="Landline with STD code"
+                      value={currentReq.phone || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'phone', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Mobile</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-MOB_NUMBER</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="10-digit mobile"
+                      value={currentReq.mobile || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'mobile', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Email</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>ADRC-SMTP_ADDR</code>
+                    </label>
+                    <input
+                      type="email"
+                      className="form-control form-control-sm"
+                      placeholder="accounts@customer.com"
+                      value={currentReq.email || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'email', e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="d-flex justify-content-end mt-4">
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('2')}>
+                    Next: Tax & GST &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- TAB 2: TAX & GST ---------------- */}
+            {activeTab === '2' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">GST and PAN</h5>
+                <p className="text-muted small mb-3">GSTIN is checked for format and check digit; PAN and state must match it.</p>
+
+                <div className="row g-3 mb-4">
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>GSTIN *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>DFKKBPTAXNUM (IN3)</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={15}
+                      className={`form-control form-control-sm text-uppercase ${
+                        gstinVal ? (isGstinChecksumOk ? 'is-valid' : 'is-invalid') : ''
+                      }`}
+                      placeholder="e.g. 29AABCU9603R1ZM"
+                      value={currentReq.gstin || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'gstin', e.target.value.toUpperCase())}
+                    />
+                    {gstinVal.length === 15 && (
+                      <div className="small mt-1" style={{ fontSize: 11 }}>
+                        {isGstinChecksumOk ? (
+                          <span className="text-success"><i className="fas fa-check-circle me-1"></i>Valid Modulo 36 checksum</span>
+                        ) : (
+                          <span className="text-danger"><i className="fas fa-times-circle me-1"></i>Checksum mismatch (expected: {computeGstCheckDigit(gstinVal.substring(0, 14))})</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>PAN *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>J_1IPANNO</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={10}
+                      className="form-control form-control-sm text-uppercase"
+                      placeholder="e.g. AABCU9603R"
+                      value={currentReq.pan || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'pan', e.target.value.toUpperCase())}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>GST registration type *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>Type</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.gst_reg_type || 'REG'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'gst_reg_type', e.target.value)}
+                    >
+                      <option value="REG">Regular Taxpayer</option>
+                      <option value="COMP">Composition Dealer</option>
+                      <option value="SEZ">SEZ Unit / Developer</option>
+                      <option value="UNREG">Unregistered / Consumer</option>
+                      <option value="OVERSEAS">Overseas / Export Customer</option>
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1">
+                      <span>GSTIN status (portal)</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm bg-light"
+                      placeholder="From GST portal"
+                      value={currentReq.gst_status || ''}
+                      readOnly
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1">
+                      <span>Registration date (portal)</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm bg-light"
+                      placeholder="From GST portal"
+                      value={currentReq.gst_reg_date || ''}
+                      readOnly
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1">
+                      <span>Constitution of business</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Private Limited Company"
+                      value={currentReq.constitution || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'constitution', e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <h5 className="fw-bold mb-1 text-dark mt-4">Tax classification</h5>
+                <p className="text-muted small mb-3">Customer tax classification per GST tax category (KNVI-TAXKD), country IN.</p>
+
+                <div className="table-responsive">
+                  <table className="table table-bordered table-sm align-middle">
+                    <thead className="table-light small text-muted">
+                      <tr>
+                        <th>Tax category</th>
+                        <th>Description</th>
+                        <th>Classification *</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        { cat: 'JOCG', name: 'Central GST (CGST)' },
+                        { cat: 'JOSG', name: 'State GST (SGST)' },
+                        { cat: 'JOIG', name: 'Integrated GST (IGST)' },
+                        { cat: 'JOUG', name: 'Union territory GST (UTGST)' },
+                      ].map(t => {
+                        const currentClass = (currentReq.tax_classifications || []).find(x => x.tax_category === t.cat)?.tax_class || '1';
+                        return (
+                          <tr key={t.cat}>
+                            <td className="fw-bold text-monospace">{t.cat}</td>
+                            <td>{t.name}</td>
+                            <td>
+                              <select
+                                className="form-select form-select-sm"
+                                value={currentClass}
+                                disabled={!isEditable}
+                                onChange={(e) => {
+                                  const updatedTaxes = (currentReq.tax_classifications || []).filter(x => x.tax_category !== t.cat);
+                                  updatedTaxes.push({ country: 'IN', tax_category: t.cat, tax_class: e.target.value });
+                                  triggerAutosave({ ...currentReq, tax_classifications: updatedTaxes });
+                                }}
+                              >
+                                <option value="1">1 — Liable for tax</option>
+                                <option value="0">0 — Tax exempt</option>
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="d-flex justify-content-between mt-4">
+                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('1')}>
+                    &larr; General data
+                  </button>
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('3')}>
+                    Next: Finance (company code) &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- TAB 3: FINANCE (FLCU00) ---------------- */}
+            {activeTab === '3' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Company code data (FLCU00)</h5>
+                <p className="text-muted small mb-3">Accounting configuration for customer receivables and payment control.</p>
+
+                <div className="row g-3 mb-4">
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Company code *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-BUKRS</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.company_code_data?.company_code || '1000'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'company_code', e.target.value)}
+                    >
+                      {meta?.picklists?.company_codes?.map(c => (
+                        <option key={c.code} value={c.code}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Reconciliation account *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-AKONT</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.company_code_data?.recon_account || '140000'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'recon_account', e.target.value)}
+                    >
+                      {meta?.picklists?.recon_accounts?.map(r => (
+                        <option key={r.code} value={r.code}>{r.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Payment terms (Finance) *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-ZTERM</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.company_code_data?.fin_pay_terms || 'NT30'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'fin_pay_terms', e.target.value)}
+                    >
+                      {meta?.picklists?.payment_terms?.map(p => (
+                        <option key={p.code} value={p.code}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Sort key</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-ZUAWA</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. 009 (Customer No)"
+                      value={currentReq.company_code_data?.sort_key || '009'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'sort_key', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Payment methods</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-ZWELS</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. E (Electronic), C (Cheque)"
+                      value={currentReq.company_code_data?.pay_methods || 'E'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'pay_methods', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Tolerance group</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNB1-TOGRU</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. STD"
+                      value={currentReq.company_code_data?.tol_group || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('company_code', 'tol_group', e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="d-flex justify-content-between mt-4">
+                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('2')}>
+                    &larr; Tax & GST
+                  </button>
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('4')}>
+                    Next: Sales area &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- TAB 4: SALES AREA (FLCU01) ---------------- */}
+            {activeTab === '4' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Sales area data (FLCU01)</h5>
+                <p className="text-muted small mb-3">Order processing, delivering plant, pricing and commercial terms.</p>
+
+                <div className="row g-3 mb-4">
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Sales Org *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-VKORG</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.sales_org || '1000'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'sales_org', e.target.value)}
+                    >
+                      {meta?.picklists?.sales_orgs?.map(s => (
+                        <option key={s.code} value={s.code}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Distribution Channel *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-VTWEG</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.dist_channel || '10'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'dist_channel', e.target.value)}
+                    >
+                      {meta?.picklists?.dist_channels?.map(d => (
+                        <option key={d.code} value={d.code}>{d.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Division *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-SPART</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.division || '01'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'division', e.target.value)}
+                    >
+                      {meta?.picklists?.divisions?.map(d => (
+                        <option key={d.code} value={d.code}>{d.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Currency *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-WAERS</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.currency || 'INR'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'currency', e.target.value)}
+                    >
+                      {meta?.picklists?.currencies?.map(c => (
+                        <option key={c.code} value={c.code}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Pricing procedure *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-KALKS</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.pricing_proc || 'ZDOM01'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'pricing_proc', e.target.value)}
+                    >
+                      {meta?.picklists?.pricing_procs?.map(p => (
+                        <option key={p.code} value={p.code}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Delivering plant *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-VWERK</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.del_plant || '1001'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'del_plant', e.target.value)}
+                    >
+                      {meta?.picklists?.delivering_plants?.map(p => (
+                        <option key={p.code} value={p.code}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Shipping conditions *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-VSBED</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.ship_cond || '01'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'ship_cond', e.target.value)}
+                    >
+                      {meta?.picklists?.shipping_conditions?.map(s => (
+                        <option key={s.code} value={s.code}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Incoterms (Part 1) *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-INCO1</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.inco1 || 'FCA'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'inco1', e.target.value)}
+                    >
+                      {meta?.picklists?.incoterms?.map(i => (
+                        <option key={i.code} value={i.code}>{i.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Incoterms location</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-INCO2</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="e.g. Bangalore Airport"
+                      value={currentReq.sales_area_data?.inco2 || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'inco2', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Payment terms (Sales) *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-ZTERM</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.sales_pay_terms || 'NT30'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'sales_pay_terms', e.target.value)}
+                    >
+                      {meta?.picklists?.payment_terms?.map(p => (
+                        <option key={p.code} value={p.code}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Account assignment group *</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>KNVV-KTGRD</code>
+                    </label>
+                    <select
+                      className="form-select form-select-sm"
+                      value={currentReq.sales_area_data?.acct_assign || '01'}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('sales_area', 'acct_assign', e.target.value)}
+                    >
+                      {meta?.picklists?.account_assignment_groups?.map(a => (
+                        <option key={a.code} value={a.code}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="d-flex justify-content-between mt-4">
+                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('3')}>
+                    &larr; Finance
+                  </button>
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('5')}>
+                    Next: Bank & documents &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- TAB 5: BANK & DOCUMENTS ---------------- */}
+            {activeTab === '5' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Bank details</h5>
+                <p className="text-muted small mb-3">Bank account information for refund or advance payment matching.</p>
+
+                <div className="row g-3 mb-4">
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>IFSC Code</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT0BK-BANKL</code>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={11}
+                      className="form-control form-control-sm text-uppercase"
+                      placeholder="e.g. SBIN0001234"
+                      value={currentReq.ifsc || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'ifsc', e.target.value.toUpperCase())}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Bank account number</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT0BK-BANKN</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="9-18 digits"
+                      value={currentReq.bank_acct || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'bank_acct', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-4">
+                    <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
+                      <span>Account holder name</span>
+                      <code className="text-secondary" style={{ fontSize: 10 }}>BUT0BK-KOINH</code>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      placeholder="As per bank cheque"
+                      value={currentReq.acct_holder || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'acct_holder', e.target.value)}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1">CIN / LLPIN</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm text-uppercase"
+                      placeholder="Corporate Identification Number"
+                      value={currentReq.cin || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'cin', e.target.value.toUpperCase())}
+                    />
+                  </div>
+
+                  <div className="col-md-6">
+                    <label className="form-label small fw-semibold text-muted mb-1">MSME Udyam Number</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm text-uppercase"
+                      placeholder="UDYAM-KR-03-0001234"
+                      value={currentReq.udyam || ''}
+                      disabled={!isEditable}
+                      onChange={(e) => handleFieldChange('general', 'udyam', e.target.value.toUpperCase())}
+                    />
+                  </div>
+                </div>
+
+                <h5 className="fw-bold mb-1 text-dark mt-4">Supporting documents & Smart Verification</h5>
+                <p className="text-muted small mb-3">Upload KYC documents. The system validates GSTIN/PAN against document text.</p>
+
+                <div className="list-group mb-4">
+                  {(meta?.document_types || []).map(dt => {
+                    const uploaded = (currentReq.documents || []).find(d => d.doc_type === dt.code);
+                    const isUploading = uploadingDoc === dt.code;
+                    return (
+                      <div key={dt.code} className="list-group-item d-flex justify-content-between align-items-center p-3">
+                        <div className="d-flex align-items-start gap-3">
+                          <div
+                            className={`rounded-circle d-flex align-items-center justify-content-center text-white flex-shrink-0 ${
+                              uploaded ? 'bg-success' : dt.mandatory ? 'bg-warning text-dark' : 'bg-secondary'
+                            }`}
+                            style={{ width: 36, height: 36 }}
+                          >
+                            <i className={`fas ${uploaded ? 'fa-check' : 'fa-file-upload'}`}></i>
+                          </div>
+                          <div>
+                            <div className="fw-semibold text-dark">
+                              {dt.name} {dt.mandatory && <span className="text-danger">*</span>}
+                            </div>
+                            <div className="text-muted small">
+                              Accepted formats: {dt.formats}
+                            </div>
+                            {uploaded && (
+                              <div className="mt-1">
+                                <span className={`badge rounded-pill me-2 ${
+                                  uploaded.note_kind === 'ok' ? 'bg-success bg-opacity-10 text-success border border-success' :
+                                  uploaded.note_kind === 'warn' ? 'bg-warning bg-opacity-10 text-warning border border-warning' : 'bg-danger'
+                                }`}>
+                                  {uploaded.note_kind === 'ok' ? 'Verified' : 'Review Needed'}
+                                </span>
+                                <span className="text-muted small" style={{ fontSize: 11 }}>
+                                  {uploaded.extract_note}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="d-flex align-items-center gap-2">
+                          {uploaded ? (
+                            <>
+                              <a
+                                href={`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn btn-sm btn-outline-secondary"
+                              >
+                                <i className="fas fa-eye me-1"></i>View
+                              </a>
+                              {isEditable && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-danger"
+                                  onClick={() => {
+                                    if (confirm("Remove this document?")) {
+                                      axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}`)
+                                        .then(() => openRequest(currentReq.id));
+                                    }
+                                  }}
+                                >
+                                  <i className="fas fa-trash"></i>
+                                </button>
+                              )}
+                            </>
+                          ) : isEditable ? (
+                            <label className="btn btn-sm btn-outline-primary mb-0">
+                              {isUploading ? (
+                                <>
+                                  <span className="spinner-border spinner-border-sm me-1"></span>
+                                  Reading...
+                                </>
+                              ) : (
+                                <>
+                                  <i className="fas fa-upload me-1"></i>Upload
+                                </>
+                              )}
+                              <input
+                                type="file"
+                                hidden
+                                accept={dt.formats.includes('PDF') ? '.pdf,.png,.jpg,.jpeg' : '.pdf'}
+                                disabled={isUploading}
+                                onChange={(e) => handleDocUpload(dt.code, e.target.files?.[0])}
+                              />
+                            </label>
+                          ) : (
+                            <span className="badge bg-light text-muted border">Not uploaded</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="d-flex justify-content-between mt-4">
+                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('4')}>
+                    &larr; Sales area
+                  </button>
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('6')}>
+                    Next: Review & export &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- TAB 6: REVIEW & EXPORT ---------------- */}
+            {activeTab === '6' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Review, Submission & SAP Technical Export</h5>
+                <p className="text-muted small mb-3">Zero-issue verification before submitting to Master Data workflow.</p>
+
+                {/* Validation Summary Box */}
+                {totalIssues > 0 ? (
+                  <div className="alert alert-danger border-0 shadow-sm p-3 mb-4 rounded-3">
+                    <div className="d-flex align-items-center gap-2 fw-bold text-danger mb-2">
+                      <i className="fas fa-exclamation-triangle"></i>
+                      <span>{totalIssues} mandatory validation issues must be resolved:</span>
+                    </div>
+                    <ul className="mb-0 ps-3 small">
+                      {currentReq.validation_issues.map((iss, idx) => (
+                        <li key={idx} className="mb-1">
+                          <span className="badge bg-secondary me-2">Tab {iss.tab}</span>
+                          <span className="text-dark fw-semibold">{iss.message}</span>
+                          <button
+                            type="button"
+                            className="btn btn-link btn-sm p-0 ms-2 text-decoration-none"
+                            onClick={() => setActiveTab(iss.tab)}
+                          >
+                            Fix &rarr;
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="alert alert-success border-0 shadow-sm p-4 mb-4 rounded-3 text-center">
+                    <i className="fas fa-check-circle text-success fa-3x mb-2 d-block"></i>
+                    <h5 className="fw-bold text-success mb-1">Zero-Issue Verification Passed!</h5>
+                    <p className="text-muted small mb-0">
+                      All general, address, GST, company code, sales area, bank and KYC document rules have been validated.
+                    </p>
+                  </div>
+                )}
+
+                {/* Action Buttons */}
+                <div className="d-flex gap-3 flex-wrap mb-4">
+                  {isEditable && (
+                    <button
+                      type="button"
+                      className="btn text-white px-4 py-2 fw-semibold"
+                      style={{ backgroundColor: '#005A5B', borderRadius: 8 }}
+                      disabled={totalIssues > 0 || submitting}
+                      onClick={handleSubmit}
+                    >
+                      {submitting ? (
+                        <>
+                          <span className="spinner-border spinner-border-sm me-2"></span>
+                          Submitting...
+                        </>
+                      ) : (
+                        <>
+                          <i className="fas fa-paper-plane me-2"></i>Submit for Master Data Approval
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-outline-success px-3 py-2 fw-semibold"
+                    onClick={() => handleExport('csv')}
+                  >
+                    <i className="fas fa-file-csv me-2"></i>Download SAP CSV
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline-primary px-3 py-2 fw-semibold"
+                    onClick={() => handleExport('json')}
+                  >
+                    <i className="fas fa-code me-2"></i>Download SAP JSON
+                  </button>
+
+                  {/* Workflow Approval Action (Admin/Approver) */}
+                  {currentReq.status === 'SUBMITTED' && (
+                    <div className="ms-auto d-flex gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm px-3"
+                        onClick={() => {
+                          const bp = prompt("Enter SAP BP Number (e.g. 20000010) or leave blank for approval:", "20000010");
+                          handleStatusChange(bp ? 'CREATED_IN_SAP' : 'APPROVED', bp);
+                        }}
+                      >
+                        <i className="fas fa-check me-1"></i>Approve & Create in SAP
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline-danger btn-sm px-3"
+                        onClick={() => handleStatusChange('REJECTED')}
+                      >
+                        <i className="fas fa-times me-1"></i>Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Summary Grid */}
+                <div className="card bg-light border p-3">
+                  <h6 className="fw-bold text-dark mb-2">Request Master Data Summary</h6>
+                  <div className="row g-2 small text-muted">
+                    <div className="col-md-3"><strong>BP Grouping:</strong> {currentReq.bp_grouping}</div>
+                    <div className="col-md-3"><strong>Legal Name:</strong> {currentReq.name1 || '—'}</div>
+                    <div className="col-md-3"><strong>GSTIN:</strong> {currentReq.gstin || '—'}</div>
+                    <div className="col-md-3"><strong>PAN:</strong> {currentReq.pan || '—'}</div>
+                    <div className="col-md-3"><strong>Company Code:</strong> {currentReq.company_code_data?.company_code || '1000'}</div>
+                    <div className="col-md-3"><strong>Recon Account:</strong> {currentReq.company_code_data?.recon_account || '140000'}</div>
+                    <div className="col-md-3"><strong>Sales Org:</strong> {currentReq.sales_area_data?.sales_org || '1000'}</div>
+                    <div className="col-md-3"><strong>Delivering Plant:</strong> {currentReq.sales_area_data?.del_plant || '1001'}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          </div>
+        </div>
+
+        {/* Right Sidebar: Import from GST portal (Col 4) (Screenshot 4 & 5) */}
+        <div className="col-lg-4">
+          <div className="card border-0 shadow-sm rounded-3 p-4 sticky-top" style={{ top: 90 }}>
+            <h5 className="fw-bold mb-1 text-dark">Import from GST portal</h5>
+            <p className="text-muted small mb-3">
+              Upload what you downloaded from the GST portal. Matching fields fill in automatically and turn yellow so you can check them.
+            </p>
+
+            {/* Drag & Drop Zone */}
+            <div
+              className="border border-2 border-dashed rounded-3 p-4 text-center bg-light"
+              style={{ borderColor: '#DCE3EA', cursor: isEditable ? 'pointer' : 'default' }}
+            >
+              <i className="fas fa-file-invoice text-secondary fa-2x mb-2 d-block opacity-50"></i>
+              <div className="fw-semibold text-dark small mb-1">
+                Drop a file here or click to choose
+              </div>
+              <div className="text-muted text-uppercase" style={{ fontSize: 10, letterSpacing: '0.05em' }}>
+                JSON · XLSX · CSV · PDF (REG-06)
+              </div>
+              {isEditable && (
+                <input
+                  type="file"
+                  id="gst-portal-file-input"
+                  style={{ display: 'none' }}
+                  accept=".json,.pdf"
+                  disabled={gstImporting}
+                  onChange={handleGstFileUpload}
+                />
+              )}
+              {isEditable && (
+                <button
+                  type="button"
+                  className="btn btn-outline-primary btn-sm mt-3 px-3"
+                  onClick={() => document.getElementById('gst-portal-file-input')?.click()}
+                  disabled={gstImporting}
+                >
+                  {gstImporting ? (
+                    <>
+                      <span className="spinner-border spinner-border-sm me-1"></span>
+                      Parsing GST File...
+                    </>
+                  ) : (
+                    <>
+                      <i className="fas fa-upload me-1"></i>Select GST File
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Legend Indicators */}
+            <div className="d-flex align-items-center gap-3 mt-3 pt-2 small text-muted border-top">
+              <span className="d-flex align-items-center gap-1">
+                <span className="d-inline-block rounded-circle bg-warning" style={{ width: 8, height: 8 }}></span>
+                Filled from GST file
+              </span>
+              <span className="d-flex align-items-center gap-1">
+                <span className="d-inline-block rounded-circle bg-danger" style={{ width: 8, height: 8 }}></span>
+                Needs attention
+              </span>
+            </div>
+
+            {/* SAP Integration Helper */}
+            <div className="mt-4 pt-3 border-top">
+              <h6 className="fw-semibold text-dark small mb-1">SAP Target Roles</h6>
+              <div className="small text-muted mb-2">
+                Creates SAP Business Partner with 2 primary roles:
+              </div>
+              <div className="d-flex flex-column gap-1">
+                <span className="badge bg-light text-dark border text-start p-2">
+                  <span className="fw-bold text-primary">FLCU00</span>: FI Customer (Company Code, Reconciliation Account, Payment Terms)
+                </span>
+                <span className="badge bg-light text-dark border text-start p-2">
+                  <span className="fw-bold text-primary">FLCU01</span>: SD Customer (Sales Org, Distribution Channel, Plant, Incoterms)
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
