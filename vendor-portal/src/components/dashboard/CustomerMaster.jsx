@@ -1,6 +1,30 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 
+// Step 1 documents: what we read from each, and friendly names for the fields they fill in.
+const STEP1_DOCS = [
+  { code: 'gst_cert', name: 'GST certificate', hint: 'REG-06. Fills the name, address, PIN, state, GSTIN, PAN and GST details.',
+    ocr: { gstin: 'GSTIN', legal_name: 'Legal name', trade_name: 'Trade name', address: 'Address' } },
+  { code: 'pan_cert', name: 'PAN card', hint: 'Verified with the Income Tax Department, and matched against the GSTIN.',
+    ocr: { pan: 'PAN', name: 'Name' } },
+  { code: 'cheque', name: 'Cancelled cheque', hint: 'Account checked live with a one-rupee penny drop.',
+    ocr: { acct_holder: 'Account name', bank_acct: 'Account number', ifsc: 'IFSC', bank_name: 'Bank' } },
+  { code: 'inc_cert', name: 'Certificate of Incorporation (COI)', optional: 'Needed for companies and LLPs',
+    hint: 'CIN or LLPIN, verified with the Ministry of Corporate Affairs (company name, date, directors).',
+    ocr: { cin: 'CIN / LLPIN', company: 'Company', incorporated_on: 'Incorporated on' } },
+  { code: 'msme_cert', name: 'MSME / Udyam certificate', optional: 'If registered as MSME',
+    hint: 'Udyam number verified on the Udyam portal; fills the Udyam number and enterprise type.',
+    ocr: { udyam: 'Udyam number', enterprise: 'Enterprise', enterprise_type: 'Type' } },
+];
+const FIELD_LABELS = {
+  name1: 'Name', name2: 'Name 2', search_term: 'Search term', gstin: 'GSTIN', pan: 'PAN', region: 'State',
+  country: 'Country', gst_status: 'GST status', gst_reg_date: 'GST registration date', constitution: 'Constitution',
+  gst_reg_type: 'GST registration type', house_no: 'House no.', street: 'Street', street2: 'Street 2',
+  district: 'District', city: 'City', postal_code: 'PIN', area_tier: 'Area tier', ifsc: 'IFSC',
+  bank_acct: 'Account number', acct_holder: 'Account holder', bank_name: 'Bank name', bank_country: 'Bank country',
+  cin: 'CIN', udyam: 'Udyam number', msme_type: 'MSME type',
+};
+
 // Indian GST State Codes
 const GST_STATES = {
   "01": "01 — Jammu & Kashmir", "02": "02 — Himachal Pradesh", "03": "03 — Punjab", "04": "04 — Chandigarh",
@@ -104,7 +128,7 @@ export default function CustomerMaster({ onBack }) {
   const openRequest = (id) => {
     setCurrentId(id);
     setView('detail');
-    setActiveTab('1');
+    setActiveTab('0');
     setAutosaveStatus('Loading...');
     axios.get(`/api/customer-master/requests/${id}`)
       .then(res => {
@@ -378,6 +402,8 @@ export default function CustomerMaster({ onBack }) {
   // Document Upload
   const handleDocUpload = (docType, file) => {
     if (!file || !currentReq) return;
+    // A pending autosave would otherwise write the old values back over what the document fills in.
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     const formData = new FormData();
     formData.append('file', file);
     setUploadingDoc(docType);
@@ -389,9 +415,17 @@ export default function CustomerMaster({ onBack }) {
         // Reload request to get updated documents list and issues
         axios.get(`/api/customer-master/requests/${currentReq.id}`)
           .then(r => {
+            latestReqRef.current = r.data;
             setCurrentReq(r.data);
-            setToastMsg(`Uploaded ${docType} successfully: ${res.data?.extract_note || 'Verified'}`);
-            setTimeout(() => setToastMsg(null), 5000);
+            const filled = res.data?.filled || [];
+            if (filled.length > 0) {
+              setGstHighlightFields(filled);
+              setToastMsg(`Read and verified. Filled in: ${filled.map(f => FIELD_LABELS[f] || f).join(', ')}.`);
+            } else {
+              setToastMsg(`Uploaded: ${res.data?.extract_note || 'done'}`);
+            }
+            setTimeout(() => setToastMsg(null), 6000);
+            if (r.data?.postal_code) lookupPin(String(r.data.postal_code), false);
           });
       })
       .catch(err => {
@@ -413,7 +447,7 @@ export default function CustomerMaster({ onBack }) {
       .catch(err => {
         const issues = err.response?.data?.detail?.issues || [];
         const msg = err.response?.data?.detail?.message || "Validation failed.";
-        alert(`${msg}\n` + issues.map(i => `• [Tab ${i.tab}] ${i.message}`).join('\n'));
+        alert(`${msg}\n` + issues.map(i => `• [Tab ${Number(i.tab) + 1}] ${i.message}`).join('\n'));
       })
       .finally(() => setSubmitting(false));
   };
@@ -875,12 +909,13 @@ export default function CustomerMaster({ onBack }) {
       <div className="card border-0 shadow-sm rounded-3 mb-4">
         <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
           {[
-            { id: '1', label: '1 General data' },
-            { id: '2', label: '2 Tax & GST' },
-            { id: '3', label: '3 Finance (company code)' },
-            { id: '4', label: '4 Sales area' },
-            { id: '5', label: '5 Bank & documents' },
-            { id: '6', label: '6 Review & export' },
+            { id: '0', label: '1 Documents' },
+            { id: '1', label: '2 General data' },
+            { id: '2', label: '3 Tax & GST' },
+            { id: '3', label: '4 Finance (company code)' },
+            { id: '4', label: '5 Sales area' },
+            { id: '5', label: '6 Bank & documents' },
+            { id: '6', label: '7 Review & export' },
           ].map(tab => {
             const count = tabCounts[tab.id] || 0;
             const isActive = activeTab === tab.id;
@@ -912,6 +947,118 @@ export default function CustomerMaster({ onBack }) {
         <div className="col-lg-8">
           <div className="card border-0 shadow-sm rounded-3 p-4">
             
+            {/* ---------------- TAB 0: DOCUMENTS (step 1) ---------------- */}
+            {activeTab === '0' && (
+              <div>
+                <h5 className="fw-bold mb-1 text-dark">Start with the documents</h5>
+                <p className="text-muted small mb-3">
+                  Upload the GST certificate, PAN card and a cancelled cheque, plus the Certificate of Incorporation and
+                  Udyam certificate where they apply. Each one is read automatically and verified against the official
+                  records (Microvista), and the details are filled into the other tabs for you.
+                </p>
+                <div className="row g-3">
+                  {STEP1_DOCS.map(dt => {
+                    const uploaded = (currentReq.documents || []).find(d => d.doc_type === dt.code);
+                    const isUploading = uploadingDoc === dt.code;
+                    const checks = uploaded?.verify || [];
+                    const ocrVals = uploaded?.ocr?.values || {};
+                    const uncertain = uploaded?.ocr?.uncertain || [];
+                    const allOk = checks.length > 0 && checks.every(c => c.verified);
+                    return (
+                      <div key={dt.code} className="col-12">
+                        <div className={`border rounded-3 p-3 ${allOk ? 'border-success' : uploaded ? 'border-warning' : ''}`}>
+                          <div className="d-flex justify-content-between align-items-start gap-3 flex-wrap">
+                            <div>
+                              <div className="fw-bold text-dark">
+                                {dt.name}{' '}
+                                {dt.optional
+                                  ? <span className="badge bg-light text-muted border fw-normal ms-1" style={{ fontSize: 10 }}>{dt.optional}</span>
+                                  : <span className="text-danger">*</span>}
+                              </div>
+                              <div className="text-muted small">{dt.hint}</div>
+                            </div>
+                            <div className="d-flex align-items-center gap-2">
+                              {isUploading ? (
+                                <span className="small text-primary"><span className="spinner-border spinner-border-sm me-2"></span>Reading and verifying…</span>
+                              ) : (
+                                <>
+                                  {uploaded && (
+                                    <a href={`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`} target="_blank" rel="noreferrer" className="btn btn-sm btn-outline-secondary">
+                                      <i className="fas fa-eye me-1"></i>View
+                                    </a>
+                                  )}
+                                  {isEditable && (
+                                    <label className="btn btn-sm btn-primary mb-0" style={{ backgroundColor: '#005A5B', borderColor: '#005A5B' }}>
+                                      <i className="fas fa-upload me-1"></i>{uploaded ? 'Replace' : 'Upload'}
+                                      <input type="file" accept=".pdf,.png,.jpg,.jpeg" hidden
+                                        onChange={(e) => { handleDocUpload(dt.code, e.target.files?.[0]); e.target.value = ''; }} />
+                                    </label>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {uploaded && !isUploading && (
+                            <div className="row g-3 mt-1">
+                              <div className="col-md-5">
+                                <div className="text-uppercase text-muted fw-bold mb-1" style={{ fontSize: 10, letterSpacing: 1 }}>Read from the document</div>
+                                {Object.keys(dt.ocr).filter(k => ocrVals[k]).length === 0 && uncertain.length === 0 ? (
+                                  <div className="small text-muted">{uploaded.ocr?.error || 'Nothing could be read.'}</div>
+                                ) : (
+                                  <table className="table table-sm small mb-0">
+                                    <tbody>
+                                      {Object.entries(dt.ocr).filter(([k]) => ocrVals[k] || uncertain.includes(k)).map(([k, label]) => (
+                                        <tr key={k}>
+                                          <td className="text-muted" style={{ width: '40%' }}>{label}</td>
+                                          <td className="fw-semibold">{ocrVals[k] || <span className="text-warning">Unclear, please check</span>}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                )}
+                                <div className="text-muted mt-1" style={{ fontSize: 11 }}>{uploaded.file_name}</div>
+                              </div>
+                              <div className="col-md-7">
+                                <div className="text-uppercase text-muted fw-bold mb-1" style={{ fontSize: 10, letterSpacing: 1 }}>Official records (Microvista)</div>
+                                {checks.length === 0 && <div className="small text-muted">{uploaded.extract_note}</div>}
+                                {checks.map((c, i) => (
+                                  <div key={i} className={`rounded-2 p-2 mb-2 ${c.verified ? 'bg-success bg-opacity-10' : 'bg-warning bg-opacity-10'}`}>
+                                    <div className="small fw-bold d-flex justify-content-between">
+                                      <span><i className={`fas ${c.verified ? 'fa-check-circle text-success' : 'fa-exclamation-triangle text-warning'} me-1`}></i>{c.title}</span>
+                                      {c.cached && <span className="text-muted fw-normal" style={{ fontSize: 10 }}>checked earlier</span>}
+                                    </div>
+                                    <div className="small">{c.summary}</div>
+                                    {(c.details || []).length > 0 && (
+                                      <table className="table table-sm table-borderless small mb-0 mt-1">
+                                        <tbody>
+                                          {c.details.map((d, j) => (
+                                            <tr key={j}>
+                                              <td className="text-muted py-0" style={{ width: '38%' }}>{d.label}</td>
+                                              <td className="py-0">{d.value}</td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="d-flex justify-content-end mt-4">
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('1')}>
+                    Next: General data <i className="fas fa-arrow-right ms-1"></i>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* ---------------- TAB 1: GENERAL DATA ---------------- */}
             {activeTab === '1' && (
               <div>
@@ -1932,7 +2079,7 @@ export default function CustomerMaster({ onBack }) {
                     <ul className="mb-0 ps-3 small">
                       {currentReq.validation_issues.map((iss, idx) => (
                         <li key={idx} className="mb-1">
-                          <span className="badge bg-secondary me-2">Tab {iss.tab}</span>
+                          <span className="badge bg-secondary me-2">Tab {Number(iss.tab) + 1}</span>
                           <span className="text-dark fw-semibold">{iss.message}</span>
                           <button
                             type="button"

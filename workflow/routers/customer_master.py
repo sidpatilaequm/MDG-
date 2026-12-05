@@ -162,8 +162,8 @@ def compute_gstin_check_digit(gstin14: str) -> Optional[str]:
         if char not in MOD36_CHARS:
             return None
         code_point = MOD36_CHARS.index(char)
-        factor = 2 if factor == 1 else 1
         product = code_point * factor
+        factor = 2 if factor == 1 else 1  # weights alternate 1, 2, 1, 2... starting with 1
         quotient = product // 36
         remainder = product % 36
         total_sum += quotient + remainder
@@ -301,20 +301,20 @@ def validate_request_data(req: Dict[str, Any], docs: List[Dict[str, Any]]) -> Li
     # Documents checks
     uploaded_doc_types = {d.get("doc_type") for d in docs}
     if "pan_cert" not in uploaded_doc_types:
-        issues.append({"tab": "5", "field": "doc_pan_cert", "message": "PAN Card copy is required"})
+        issues.append({"tab": "0", "field": "doc_pan_cert", "message": "PAN Card copy is required"})
     if "cheque" not in uploaded_doc_types:
-        issues.append({"tab": "5", "field": "doc_cheque", "message": "Cancelled Cheque is required"})
+        issues.append({"tab": "0", "field": "doc_cheque", "message": "Cancelled Cheque is required"})
     if gst_reg_type != "UNREG" and "gst_cert" not in uploaded_doc_types:
-        issues.append({"tab": "5", "field": "doc_gst_cert", "message": "GST Certificate (REG-06) is required"})
+        issues.append({"tab": "0", "field": "doc_gst_cert", "message": "GST Certificate (REG-06) is required"})
 
     constitution = (req.get("constitution") or "").lower()
     name1 = (req.get("name1") or "").lower()
     if any(k in constitution or k in name1 for k in ["private limited", "ltd", "limited", "llp"]):
         if "inc_cert" not in uploaded_doc_types:
-            issues.append({"tab": "5", "field": "doc_inc_cert", "message": "Certificate of Incorporation is required for Company / LLP"})
+            issues.append({"tab": "0", "field": "doc_inc_cert", "message": "Certificate of Incorporation is required for Company / LLP"})
 
     if (req.get("udyam") or req.get("msme_type")) and "msme_cert" not in uploaded_doc_types:
-        issues.append({"tab": "5", "field": "doc_msme_cert", "message": "MSME Certificate is required when Udyam is maintained"})
+        issues.append({"tab": "0", "field": "doc_msme_cert", "message": "MSME Certificate is required when Udyam is maintained"})
 
     return issues
 
@@ -423,11 +423,11 @@ def get_metadata():
             ],
         },
         "document_types": [
-            {"code": "gst_cert", "name": "GST Certificate (REG-06)", "mandatory": True, "formats": "PDF"},
+            {"code": "gst_cert", "name": "GST Certificate (REG-06)", "mandatory": True, "formats": "PDF, PNG, JPG"},
             {"code": "pan_cert", "name": "PAN Card Copy", "mandatory": True, "formats": "PDF, PNG, JPG"},
-            {"code": "inc_cert", "name": "Certificate of Incorporation / Partnership Deed", "mandatory": False, "formats": "PDF"},
+            {"code": "inc_cert", "name": "Certificate of Incorporation / Partnership Deed", "mandatory": False, "formats": "PDF, PNG, JPG"},
             {"code": "cheque", "name": "Cancelled Cheque / Bank Statement", "mandatory": True, "formats": "PDF, PNG, JPG"},
-            {"code": "msme_cert", "name": "MSME Udyam Certificate", "mandatory": False, "formats": "PDF"},
+            {"code": "msme_cert", "name": "MSME Udyam Certificate", "mandatory": False, "formats": "PDF, PNG, JPG"},
         ]
     }
 
@@ -549,14 +549,25 @@ def get_customer_request(id: int, db: Session = Depends(get_db)):
 
     # Child documents
     doc_rows = db.execute(text("SELECT * FROM customer_documents WHERE request_id = :id"), {"id": id}).mappings().all()
-    req_data["documents"] = [dict(d) for d in doc_rows]
+    docs_out = []
+    for d in doc_rows:
+        dd = dict(d)
+        for col in ("ocr_json", "verify_json"):
+            if dd.get(col):
+                try:
+                    dd[col.replace("_json", "")] = json.loads(dd[col])
+                except Exception:
+                    pass
+            dd.pop(col, None)
+        docs_out.append(dd)
+    req_data["documents"] = docs_out
 
     # Compute validation issues
     issues = validate_request_data(req_data, req_data["documents"])
     req_data["validation_issues"] = issues
 
     # Compute issue counts per tab
-    tab_counts = {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0}
+    tab_counts = {"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0}
     for iss in issues:
         t = iss.get("tab")
         if t in tab_counts:
@@ -920,6 +931,396 @@ async def parse_gst_portal_file(file: UploadFile = File(...)):
 
 
 # ===================================================================== #
+# Step 1 documents: OCR (Image Describer) + Microvista verification
+# ===================================================================== #
+# Same pipeline as Become a Supplier in backend_java: the Image Describer service reads the
+# document (/supplier-doc/extract), then Microvista verifies the numbers against the official
+# registers. Every confirmed value is written straight into the request (always overwriting).
+import concurrent.futures
+import time
+import httpx
+from starlette.concurrency import run_in_threadpool
+
+IMGDESC_URL = os.environ.get("IMAGE_DESCRIBER_BASE_URL", "http://127.0.0.1:7321")
+MICROVISTA_AUTH_URL = "https://kycapi.microvistatech.com/api/Auth/GenerateAuthtoken"
+MICROVISTA_API = "https://kycapi.microvistatech.com/api/v" + os.environ.get("MICROVISTA_API_VERSION", "1")
+VERIFY_CACHE_DAYS = 30  # re-uploading the same GSTIN/PAN/account doesn't pay for a second check
+
+STEP1_DOCS = ("gst_cert", "pan_cert", "cheque", "inc_cert", "msme_cert")
+OCR_FIELDS = {
+    "gst_cert": [{"key": "gstin", "label": "GSTIN"},
+                 {"key": "legal_name", "label": "Legal name of business"},
+                 {"key": "trade_name", "label": "Trade name, if any"},
+                 {"key": "address", "label": "Address of principal place of business"}],
+    "pan_cert": [{"key": "pan", "label": "Permanent Account Number (PAN)"},
+                 {"key": "name", "label": "Name on the PAN card"}],
+    "cheque": [{"key": "acct_holder", "label": "Account name as printed"},
+               {"key": "bank_acct", "label": "Account number"},
+               {"key": "ifsc", "label": "IFSC"},
+               {"key": "bank_name", "label": "Bank name"}],
+    "inc_cert": [{"key": "cin", "label": "Corporate Identity Number (CIN) or LLPIN"},
+                 {"key": "company", "label": "Name of the company or LLP"},
+                 {"key": "incorporated_on", "label": "Date of incorporation"}],
+    "msme_cert": [{"key": "udyam", "label": "Udyam Registration Number"},
+                  {"key": "enterprise", "label": "Name of enterprise"},
+                  {"key": "enterprise_type", "label": "Type of enterprise (Micro, Small or Medium)"}],
+}
+# Read twice; if the two reads disagree the value is dropped rather than guessed.
+OCR_DOUBLE_CHECK = {"gst_cert": ["gstin"], "pan_cert": ["pan"], "cheque": ["bank_acct", "ifsc"],
+                    "inc_cert": ["cin"], "msme_cert": ["udyam"]}
+CIN_RE = re.compile(r"^([LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|[A-Z]{3}-\d{4})$")
+UDYAM_RE = re.compile(r"^UDYAM-[A-Z]{2}-\d{2}-\d{7}$")
+
+_mv_token: Dict[str, Any] = {"token": None, "expires": 0.0}
+_DOC_COLUMNS_READY = False
+
+
+def _ensure_doc_columns(db: Session) -> None:
+    """Adds customer_documents.ocr_json/verify_json and the verification cache table, once."""
+    global _DOC_COLUMNS_READY
+    if _DOC_COLUMNS_READY:
+        return
+    for col in ("ocr_json", "verify_json"):
+        exists = db.execute(text(
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+            "AND table_name = 'customer_documents' AND column_name = :c"), {"c": col}).scalar()
+        if not exists:
+            db.execute(text(f"ALTER TABLE customer_documents ADD COLUMN {col} TEXT NULL"))
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS customer_verification_cache (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            kind VARCHAR(20) NOT NULL,
+            value_key VARCHAR(120) NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_kind_value (kind, value_key)
+        )"""))
+    db.commit()
+    _DOC_COLUMNS_READY = True
+
+
+def _ocr(doc_type: str, content: bytes, filename: str) -> Dict[str, Any]:
+    fields = OCR_FIELDS[doc_type]
+
+    def one_pass() -> Dict[str, str]:
+        try:
+            r = httpx.post(f"{IMGDESC_URL}/supplier-doc/extract",
+                           files={"file": (filename or doc_type, content)},
+                           data={"fields": json.dumps(fields)}, timeout=90)
+            r.raise_for_status()
+            return {k: str(v or "").strip() for k, v in (r.json().get("values") or {}).items()}
+        except Exception:
+            return {}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = list(pool.map(lambda _: one_pass(), range(2)))
+    values = dict(a)
+    uncertain = []
+    for key in OCR_DOUBLE_CHECK[doc_type]:
+        if a.get(key, "").upper().replace(" ", "") != b.get(key, "").upper().replace(" ", ""):
+            values.pop(key, None)
+            uncertain.append(key)
+    if not a and not b:
+        return {"values": {}, "uncertain": [], "error": "The document could not be read."}
+    return {"values": values, "uncertain": uncertain}
+
+
+def _microvista_creds(db: Session):
+    tid = os.environ.get("MICROVISTA_TOKEN_ID", "")
+    sec = os.environ.get("MICROVISTA_TOKEN_SECRET", "")
+    if not (tid and sec):
+        rows = dict(db.execute(text(
+            "SELECT credential_key, credential_value FROM platform_credential "
+            "WHERE credential_key IN ('microvista.token_id', 'microvista.token_secret')")).all())
+        tid = tid or (rows.get("microvista.token_id") or "")
+        sec = sec or (rows.get("microvista.token_secret") or "")
+    if tid.startswith("${") or sec.startswith("${"):  # unfilled placeholder, not a real login
+        return "", ""
+    return tid, sec
+
+
+def _mv_get(db: Session, path: str, params: Dict[str, str]) -> Dict[str, Any]:
+    tid, sec = _microvista_creds(db)
+    if not (tid and sec):
+        raise RuntimeError("Microvista is not set up on this server yet")
+    if not _mv_token["token"] or _mv_token["expires"] < time.time():
+        r = httpx.get(MICROVISTA_AUTH_URL, params={"TokenID": tid, "TokenSecret": sec}, timeout=30).json()
+        if not (r.get("IsSuccess") or r.get("isSuccess")):
+            raise RuntimeError("Microvista login failed: " + str(r.get("Message") or r.get("message") or ""))
+        _mv_token["token"] = (r.get("Data") or r.get("data") or {}).get("Token")
+        _mv_token["expires"] = time.time() + 300
+    resp = httpx.get(f"{MICROVISTA_API}{path}", params={"TokenID": tid, "TokenSecret": sec, **params},
+                     headers={"Authorization": f"Bearer {_mv_token['token']}"}, timeout=60)
+    if resp.status_code == 401:
+        _mv_token["token"] = None
+        return _mv_get(db, path, params)
+    return resp.json()
+
+
+def _cached_verify(db: Session, kind: str, key: str, fn) -> Dict[str, Any]:
+    row = db.execute(text(
+        "SELECT result_json FROM customer_verification_cache WHERE kind = :k AND value_key = :v "
+        "AND created_at > NOW() - INTERVAL :d DAY ORDER BY id DESC LIMIT 1"),
+        {"k": kind, "v": key, "d": VERIFY_CACHE_DAYS}).scalar()
+    if row:
+        out = json.loads(row)
+        out["cached"] = True
+        return out
+    try:
+        out = fn()
+    except RuntimeError as e:
+        return {"verified": False, "summary": f"Not checked: {e}.", "details": []}
+    except Exception as e:
+        return {"verified": False, "summary": f"Could not verify right now ({e.__class__.__name__}). Try again later.", "details": []}
+    if out.get("verified") or out.get("definitive"):
+        db.execute(text("INSERT INTO customer_verification_cache (kind, value_key, result_json) VALUES (:k, :v, :j)"),
+                   {"k": kind, "v": key, "j": json.dumps(out)})
+        db.commit()
+    return out
+
+
+def _ok(res: Dict[str, Any]) -> bool:
+    return bool(res.get("isSuccess") or res.get("IsSuccess"))
+
+
+def _data(res: Dict[str, Any]):
+    return res.get("data") or res.get("Data")
+
+
+def _verify_gstin(db: Session, gstin: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/GstinVerification/GetGstinVerification", {"gstin": gstin})
+        tp = (_data(res) or {}).get("appSCommonSearchTPResponse") if _ok(res) else None
+        if not tp:
+            return {"verified": False, "definitive": _ok(res), "summary": res.get("message") or res.get("Message") or "No record found for this GSTIN.", "details": []}
+        addr = ((tp.get("pradr") or {}).get("addr")) or {}
+        return {
+            "verified": True,
+            "summary": " — ".join(x for x in [tp.get("sts"), tp.get("lgnm")] if x),
+            "details": [{"label": k, "value": v} for k, v in [
+                ("Legal name", tp.get("lgnm")), ("Trade name", tp.get("tradeNam")),
+                ("Constitution of business", tp.get("ctb")), ("Taxpayer type", tp.get("dty")),
+                ("Status", tp.get("sts")), ("Registered from", tp.get("rgdt")),
+                ("State jurisdiction", tp.get("stj")),
+                ("Registered address", ", ".join(x for x in [addr.get("flno"), addr.get("bno"), addr.get("bnm"), addr.get("st"),
+                                                              addr.get("loc"), addr.get("dst"), addr.get("stcd"), addr.get("pncd")] if x)),
+            ] if v],
+            "raw": {"lgnm": tp.get("lgnm"), "tradeNam": tp.get("tradeNam"), "ctb": tp.get("ctb"), "dty": tp.get("dty"),
+                    "sts": tp.get("sts"), "rgdt": tp.get("rgdt"), "addr": addr},
+        }
+    return _cached_verify(db, "gstin", gstin, run)
+
+
+def _verify_pan(db: Session, pan: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/BasicPanVerification/VerifyPan", {"pan": pan})
+        d = _data(res) if _ok(res) else None
+        if not d:
+            return {"verified": False, "definitive": _ok(res), "summary": res.get("message") or res.get("Message") or "No record found for this PAN.", "details": []}
+        return {"verified": True,
+                "summary": " — ".join(x for x in [d.get("paN_STATUS"), d.get("user_Full_Name")] if x),
+                "details": [{"label": k, "value": v} for k, v in [("Name as per PAN", d.get("user_Full_Name")), ("PAN status", d.get("paN_STATUS"))] if v]}
+    return _cached_verify(db, "pan", pan, run)
+
+
+def _verify_pan_gst(db: Session, pan: str, gstin: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/PanToGST/GetPanToGstDetails", {"panNO": pan, "IsFromExcel": "true"})
+        if not _ok(res):
+            raise RuntimeError("lookup failed")
+        lst = (_data(res) or {}).get("gstinResList") or []
+        matched = any((g.get("gstin") or "").upper() == gstin for g in lst)
+        return {"verified": matched, "definitive": True,
+                "summary": "GSTIN is registered against this PAN." if matched else "This GSTIN is NOT registered against this PAN.",
+                "details": [{"label": g.get("gstin"), "value": g.get("authStatus")} for g in lst if g.get("gstin")]}
+    return _cached_verify(db, "pan_gst", f"{pan}:{gstin}", run)
+
+
+def _verify_bank(db: Session, acct: str, ifsc: str, name: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/BankVerification/VerifyBank", {"account_number": acct, "ifsc": ifsc, "name": name or "NA"})
+        d = _data(res) if _ok(res) else None
+        if not d:
+            return {"verified": False, "definitive": _ok(res), "summary": res.get("message") or res.get("Message") or "No record found for this bank account.", "details": []}
+        status = d.get("result_status") or ""
+        valid = status.strip().upper().replace(" ", "_") == "ACCOUNT_VALID"
+        return {"verified": valid, "definitive": True,
+                "summary": " — ".join(x for x in [status, d.get("result_name")] if x),
+                "details": [{"label": k, "value": v} for k, v in [("Account status", status), ("Name as per bank", d.get("result_name"))] if v],
+                "raw": {"result_name": d.get("result_name")}}
+    return _cached_verify(db, "bank", f"{acct}:{ifsc}", run)
+
+
+def _verify_cin(db: Session, cin: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/CIN/GetCompanyDetails", {"CINorLLPorFCRN": cin})
+        d = _data(res) if _ok(res) else None
+        c = (d or {}).get("companyData")
+        if not c:
+            return {"verified": False, "definitive": _ok(res), "summary": res.get("Message") or res.get("message") or "No record found for this CIN.", "details": []}
+        details = [{"label": k, "value": v} for k, v in [("Company name", c.get("company")), ("Date of incorporation", c.get("dateOfIncorporation"))] if v]
+        for dr in (d.get("directorData") or [])[:8]:
+            name = " ".join(x for x in [dr.get("FirstName"), dr.get("MiddleName"), dr.get("LastName")] if x)
+            if name:
+                details.append({"label": "Director", "value": f"{name} ({dr.get('DINOrPAN') or ''})".strip()})
+        return {"verified": True, "summary": c.get("company") or "Company found", "details": details}
+    return _cached_verify(db, "cin", cin, run)
+
+
+def _verify_udyam(db: Session, urn: str) -> Dict[str, Any]:
+    def run():
+        res = _mv_get(db, "/MSME/GetUdyamDetails", {"urn": urn})
+        d = _data(res) if _ok(res) else None
+        reg = ((d or {}).get("msmeResponse") or {}).get("reg_details")
+        if not reg:
+            return {"verified": False, "definitive": _ok(res), "summary": res.get("message") or res.get("Message") or "No record found for this Udyam number.", "details": []}
+        etype = reg.get("typeOfEnterprise") or ""
+        return {"verified": True,
+                "summary": " — ".join(x for x in [reg.get("nameOfEnterprise"), f"{etype} enterprise" if etype else ""] if x),
+                "details": [{"label": k, "value": v} for k, v in [("Enterprise", reg.get("nameOfEnterprise")), ("Type", etype),
+                            ("Registration number", reg.get("urn")), ("Registered on", reg.get("dateOfUdyamReg"))] if v],
+                "raw": {"type": etype}}
+    return _cached_verify(db, "udyam", urn, run)
+
+
+def _split_name(name: str):
+    name = " ".join((name or "").split())
+    if len(name) <= 40:
+        return name, ""
+    n1, n2 = "", ""
+    for w in name.split():
+        if not n2 and len(n1) + len(w) + 1 <= 40:
+            n1 = f"{n1} {w}".strip()
+        else:
+            n2 = f"{n2} {w}".strip()
+    return n1, n2[:40]
+
+
+def _iso_date(d: str) -> str:
+    m = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", (d or "").strip())
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else (d or "")
+
+
+def _gst_reg_type(dty: str) -> str:
+    t = (dty or "").upper()
+    if "COMPOSITION" in t:
+        return "COMP"
+    if "SEZ" in t:
+        return "SEZ"
+    return "REG" if t else ""
+
+
+def _analyze_step1_document(db: Session, req_id: int, doc_type: str, content: bytes, filename: str) -> Dict[str, Any]:
+    """OCR the document, verify it with Microvista, and return the values to write into the request."""
+    ocr = _ocr(doc_type, content, filename)
+    v = ocr["values"]
+    fills: Dict[str, Any] = {}
+    checks: List[Dict[str, Any]] = []
+    req = db.execute(text("SELECT gstin, pan, name1, acct_holder FROM customer_requests WHERE id = :id"),
+                     {"id": req_id}).mappings().first() or {}
+
+    if doc_type == "gst_cert":
+        gstin = re.sub(r"\s", "", v.get("gstin", "")).upper()
+        if is_valid_gstin(gstin):
+            fills.update({"gstin": gstin, "pan": gstin[2:12], "region": gstin[:2], "country": "IN"})
+            n1, n2 = _split_name(v.get("legal_name", ""))
+            if n1:
+                fills.update({"name1": n1, "name2": n2 or (v.get("trade_name") or "")[:40]})
+            res = _verify_gstin(db, gstin)
+            checks.append({"title": "GSTIN (GST portal)", **{k: res.get(k) for k in ("verified", "summary", "details", "cached")}})
+            raw = res.get("raw") or {}
+            if res.get("verified") and raw:
+                n1, n2 = _split_name(raw.get("lgnm") or "")
+                a = raw.get("addr") or {}
+                fills.update({
+                    "name1": n1, "name2": n2 or (raw.get("tradeNam") or "")[:40],
+                    "gst_status": (raw.get("sts") or "")[:32], "gst_reg_date": _iso_date(raw.get("rgdt"))[:32],
+                    "constitution": (raw.get("ctb") or "")[:100], "gst_reg_type": _gst_reg_type(raw.get("dty")),
+                    "house_no": " ".join(x for x in [a.get("bno"), a.get("flno")] if x)[:20],
+                    "street": ", ".join(x for x in [a.get("bnm"), a.get("st")] if x)[:60],
+                    "street2": (a.get("loc") or "")[:60],
+                    "district": (a.get("dst") or "").title()[:40],
+                    "city": (a.get("city") or a.get("loc") or a.get("dst") or "").title()[:40],
+                    "postal_code": (a.get("pncd") or "")[:6],
+                })
+            pin = fills.get("postal_code") or ""
+            if re.fullmatch(r"[1-9]\d{5}", pin):
+                row = _pin_data().get(pin)
+                if row:
+                    fills["district"] = row[0].title()[:40]
+                    fills["city"] = _city_for(row[0], row[1])[:40]
+                    fills["area_tier"] = suggest_area_tier(row[0], row[1])
+            if not fills.get("name1"):
+                fills.pop("name1", None)
+            if fills.get("name1"):
+                fills["search_term"] = fills["name1"].split()[0][:20].upper()
+            fills = {k: val for k, val in fills.items() if val}
+        else:
+            checks.append({"title": "GSTIN", "verified": False, "summary": "No valid GSTIN could be read from this document. Check the file or enter it in Tax & GST.", "details": []})
+
+    elif doc_type == "pan_cert":
+        pan = re.sub(r"\s", "", v.get("pan", "")).upper()
+        if is_valid_pan(pan):
+            fills["pan"] = pan
+            res = _verify_pan(db, pan)
+            checks.append({"title": "PAN (Income Tax Dept.)", **{k: res.get(k) for k in ("verified", "summary", "details", "cached")}})
+            gstin = (req.get("gstin") or "").upper()
+            if is_valid_gstin(gstin):
+                m = _verify_pan_gst(db, pan, gstin)
+                checks.append({"title": "PAN ↔ GSTIN match", **{k: m.get(k) for k in ("verified", "summary", "details", "cached")}})
+        else:
+            checks.append({"title": "PAN", "verified": False, "summary": "No valid PAN could be read from this document.", "details": []})
+
+    elif doc_type == "cheque":
+        acct = re.sub(r"\D", "", v.get("bank_acct", ""))
+        ifsc = re.sub(r"\s", "", v.get("ifsc", "")).upper()
+        holder = (v.get("acct_holder") or "").strip()
+        if is_valid_ifsc(ifsc):
+            fills["ifsc"] = ifsc
+        if is_valid_account(acct):
+            fills["bank_acct"] = acct
+        if holder:
+            fills["acct_holder"] = holder[:100]
+        if v.get("bank_name"):
+            fills["bank_name"] = v["bank_name"][:100]
+        fills["bank_country"] = "IN"
+        if is_valid_ifsc(ifsc) and is_valid_account(acct):
+            res = _verify_bank(db, acct, ifsc, holder or req.get("name1") or "")
+            checks.append({"title": "Bank account (penny drop)", **{k: res.get(k) for k in ("verified", "summary", "details", "cached")}})
+            bank_name = (res.get("raw") or {}).get("result_name")
+            if res.get("verified") and bank_name:
+                fills["acct_holder"] = bank_name[:100]
+        else:
+            checks.append({"title": "Bank account", "verified": False, "summary": "Account number / IFSC could not be read clearly. Check them in Bank & documents.", "details": []})
+
+    elif doc_type == "inc_cert":
+        cin = re.sub(r"\s", "", v.get("cin", "")).upper()
+        if CIN_RE.match(cin):
+            fills["cin"] = cin[:32]
+            res = _verify_cin(db, cin)
+            checks.append({"title": "CIN / LLPIN (Ministry of Corporate Affairs)", **{k: res.get(k) for k in ("verified", "summary", "details", "cached")}})
+        else:
+            checks.append({"title": "CIN / LLPIN", "verified": False, "summary": "No valid CIN or LLPIN could be read from this document.", "details": []})
+
+    elif doc_type == "msme_cert":
+        urn = re.sub(r"\s", "", v.get("udyam", "")).upper()
+        if UDYAM_RE.match(urn):
+            fills["udyam"] = urn[:32]
+            ocr_type = (v.get("enterprise_type") or "").strip().title()
+            if ocr_type in ("Micro", "Small", "Medium"):
+                fills["msme_type"] = ocr_type
+            res = _verify_udyam(db, urn)
+            checks.append({"title": "Udyam (MSME portal)", **{k: res.get(k) for k in ("verified", "summary", "details", "cached")}})
+            mv_type = ((res.get("raw") or {}).get("type") or "").strip().title()
+            if res.get("verified") and mv_type:
+                fills["msme_type"] = mv_type[:32]
+        else:
+            checks.append({"title": "Udyam", "verified": False, "summary": "No valid Udyam number (UDYAM-XX-00-0000000) could be read from this document.", "details": []})
+
+    return {"ocr": ocr, "checks": checks, "fills": fills}
+
+
+# ===================================================================== #
 # Document Upload & OCR Text Extraction
 # ===================================================================== #
 @router.post("/requests/{id}/documents/{doc_type}")
@@ -994,6 +1395,22 @@ async def upload_customer_document(
         extract_note = "Image uploaded; visual verification required."
         note_kind = "warn"
 
+    # Step 1 documents: read + verify, then write the confirmed values into the request.
+    analysis = None
+    if doc_type in STEP1_DOCS:
+        _ensure_doc_columns(db)
+        analysis = await run_in_threadpool(_analyze_step1_document, db, id, doc_type, content, file.filename or storage_name)
+        fills = analysis["fills"]
+        if fills:
+            _ensure_area_tier_column(db)
+            sets = ", ".join(f"{k} = :{k}" for k in fills)
+            db.execute(text(f"UPDATE customer_requests SET {sets}, updated_at = NOW() WHERE id = :id"), {**fills, "id": id})
+        checks = analysis["checks"]
+        if checks and all(c.get("verified") for c in checks):
+            extract_note, note_kind = "Verified: " + "; ".join(c["summary"] for c in checks if c.get("summary")), "ok"
+        elif checks:
+            extract_note, note_kind = "; ".join(f"{c['title']}: {c['summary']}" for c in checks), "warn"
+
     # Remove existing doc of same type for this request
     db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt"), {"id": id, "dt": doc_type})
 
@@ -1017,13 +1434,20 @@ async def upload_customer_document(
         "note": extract_note,
         "kind": note_kind
     })
+    if analysis is not None:
+        db.execute(text("UPDATE customer_documents SET ocr_json = :o, verify_json = :v "
+                        "WHERE request_id = :id AND doc_type = :dt"),
+                   {"o": json.dumps(analysis["ocr"]), "v": json.dumps(analysis["checks"]), "id": id, "dt": doc_type})
     db.commit()
 
     return {
         "status": "success",
         "doc_type": doc_type,
         "extract_note": extract_note,
-        "note_kind": note_kind
+        "note_kind": note_kind,
+        "ocr": analysis["ocr"] if analysis else None,
+        "checks": analysis["checks"] if analysis else None,
+        "filled": sorted(analysis["fills"].keys()) if analysis else [],
     }
 
 
