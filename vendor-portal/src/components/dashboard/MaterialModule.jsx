@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import PageHeader from '../common/PageHeader';
 import DynamicCatalog from './DynamicCatalog';
+import MaterialHierarchies from './MaterialHierarchies';
+import { HierarchyStep, PackingStep } from './MaterialSteps';
+import { downloadFile } from '../../utils/portalApi';
 
 // ============================================================================
 // Roles & Personas (Simplified with clear, plain-English titles)
@@ -20,13 +23,15 @@ const PERSONAS = [
 
 const VIEW_DEFS = [
   { id: 'basic', label: '1. Basic Info', sub: 'Name, Brand, Weight, Dimensions', team: 'MDM', sap: 'MARA' },
-  { id: 'content', label: '2. Images & Details', sub: 'Title, Bullets, Photos, Metrology', team: 'CAT', sap: 'PIM' },
-  { id: 'purchasing', label: '3. Supplier & Purchase', sub: 'Vendor, Cost, Lead Times', team: 'PUR', sap: 'MARC / EINA' },
-  { id: 'sales', label: '4. Sales & Pricing', sub: 'MRP, Dealer Price, Channels', team: 'SAL', sap: 'MVKE / KONP' },
-  { id: 'plant', label: '5. Plant & Planning', sub: 'Plant, In-house/Bought, Stock', team: 'PLN', sap: 'MARC' },
-  { id: 'warehouse', label: '6. Warehouse & Bins', sub: 'Storage Location, Pallets, Rack', team: 'WH', sap: 'MLGN' },
-  { id: 'finance', label: '7. Cost & Accounting', sub: 'Standard Price, Valuation', team: 'FIN', sap: 'MBEW' },
-  { id: 'tax', label: '8. Tax & GST', sub: '8-Digit HSN, GST Slab', team: 'TAX', sap: 'MLAN' },
+  { id: 'hierarchy', label: '2. Hierarchies', sub: 'Product category, brand, usage', team: 'MDM', sap: 'KLAH / AUSP' },
+  { id: 'content', label: '3. Images & Details', sub: 'Title, Bullets, Photos, Metrology', team: 'CAT', sap: 'PIM' },
+  { id: 'purchasing', label: '4. Supplier & Purchase', sub: 'Vendor, Cost, Lead Times', team: 'PUR', sap: 'MARC / EINA' },
+  { id: 'sales', label: '5. Sales & Pricing', sub: 'MRP, Dealer Price, Channels', team: 'SAL', sap: 'MVKE / KONP' },
+  { id: 'plant', label: '6. Plant & Planning', sub: 'Plant, In-house/Bought, Stock', team: 'PLN', sap: 'MARC' },
+  { id: 'warehouse', label: '7. Warehouse & Bins', sub: 'Storage Location, Pallets, Rack', team: 'WH', sap: 'MLGN' },
+  { id: 'packing', label: '8. Packing', sub: 'Box, carton and pallet', team: 'WH', sap: 'MARM / PACKPO' },
+  { id: 'finance', label: '9. Cost & Accounting', sub: 'Standard Price, Valuation', team: 'FIN', sap: 'MBEW' },
+  { id: 'tax', label: '10. Tax & GST', sub: '8-Digit HSN, GST Slab', team: 'TAX', sap: 'MLAN' },
 ];
 
 export default function MaterialModule({ onBack }) {
@@ -244,7 +249,7 @@ export default function MaterialModule({ onBack }) {
       const nextView = res.data.next_view;
       setAlertMsg({ 
         type: 'success', 
-        text: `✅ Step approved in Workflow Engine! Step marked Done.${nextView ? ` Next step "${nextView.view_name}" is now unlocked and eligible.` : ' All 8 steps are complete! Ready for Governance Final Release.'}` 
+        text: `✅ Step approved in Workflow Engine! Step marked Done.${nextView ? ` Next step "${nextView.view_name}" is now unlocked and eligible.` : ' All steps are complete! Ready for Governance Final Release.'}` 
       });
       refreshSkuDetail(selectedMatnr);
       if (nextView) {
@@ -407,7 +412,7 @@ export default function MaterialModule({ onBack }) {
   };
 
   const handleDownloadSapLoadFile = () => {
-    window.open('/api/skus/export/sap-load-file', '_blank');
+    downloadFile('/api/skus/export/sap-load-file', 'sap_material_load.csv');
   };
 
   const openChannelsTab = async () => {
@@ -503,6 +508,9 @@ export default function MaterialModule({ onBack }) {
                 <button className="btn btn-outline-secondary btn-sm" onClick={openChannelsTab}>
                   <i className="fas fa-satellite-dish me-1"></i> Sales Channels
                 </button>
+                <button className="btn btn-outline-secondary btn-sm" onClick={() => setMode('hierarchies')}>
+                  <i className="fas fa-sitemap me-1"></i> Hierarchies
+                </button>
                 <button className="btn btn-outline-primary btn-sm" onClick={handleDownloadSapLoadFile} title="Download CSV formatted for SAP Migration / LSMW">
                   <i className="fas fa-download me-1"></i> Export SAP File
                 </button>
@@ -547,7 +555,7 @@ export default function MaterialModule({ onBack }) {
                 <div className="small text-muted text-uppercase fw-bold" style={{ fontSize: '11px' }}>In Team Review</div>
                 <div className="d-flex justify-content-between align-items-baseline mt-1">
                   <h3 className="fw-bold mb-0 text-primary">{inReviewCount}</h3>
-                  <span className="badge bg-primary-subtle text-primary border">Filling 8 Steps</span>
+                  <span className="badge bg-primary-subtle text-primary border">Filling {VIEW_DEFS.length} Steps</span>
                 </div>
               </div>
             </div>
@@ -701,11 +709,11 @@ export default function MaterialModule({ onBack }) {
                         <div className="d-flex align-items-center gap-2">
                           <div className="progress flex-grow-1" style={{ height: '7px' }}>
                             <div
-                              className={`progress-bar ${item.views_done === 8 ? 'bg-success' : 'bg-primary'}`}
-                              style={{ width: `${(item.views_done / 8) * 100}%` }}
+                              className={`progress-bar ${item.views_done === item.views_total ? 'bg-success' : 'bg-primary'}`}
+                              style={{ width: `${(item.views_done / (item.views_total || 1)) * 100}%` }}
                             ></div>
                           </div>
-                          <span className="small fw-semibold text-muted">{item.views_done}/8 Done</span>
+                          <span className="small fw-semibold text-muted">{item.views_done}/{item.views_total} Done</span>
                         </div>
                       </td>
                       <td>
@@ -795,6 +803,8 @@ export default function MaterialModule({ onBack }) {
     );
   }
 
+  if (mode === 'hierarchies') return <MaterialHierarchies onBack={() => setMode('list')} />;
+
   // ==========================================================================
   // VIEW: CHANNELS OVERVIEW
   // ==========================================================================
@@ -876,7 +886,7 @@ export default function MaterialModule({ onBack }) {
   }
 
   // ==========================================================================
-  // VIEW: PRODUCT DETAIL & 8-STEP STUDIO
+  // VIEW: PRODUCT DETAIL & STEPS
   // ==========================================================================
   const currentViewDef = VIEW_DEFS.find(v => v.id === activeViewTab);
   const currentViewStatus = skuDetail?.view_statuses?.find(vs => vs.view_id === activeViewTab);
@@ -928,9 +938,9 @@ export default function MaterialModule({ onBack }) {
             </span>
             <span className="small text-muted">
               {skuStatus === 'Basic draft' && '📌 Step 1: Master Data Management (MDM) in progress. Complete Basic Info and submit for approval.'}
-              {(skuStatus === 'In review' || skuStatus === 'In enrichment') && '📌 Multi-department review in progress. Complete eligible steps sequentially to progress through all 8 departments.'}
-              {skuStatus === 'Pending approval' && !isApprover && '📌 All 8 steps are complete! Switch Role (top-right) to "Governance Approver (GOV)" to approve.'}
-              {skuStatus === 'Pending approval' && isApprover && '📌 Ready for final approval: review all 8 sections and click "Final Release (SAP & Channels)".'}
+              {(skuStatus === 'In review' || skuStatus === 'In enrichment') && '📌 Multi-department review in progress. Complete eligible steps sequentially to progress through every step.'}
+              {skuStatus === 'Pending approval' && !isApprover && '📌 All steps are complete! Switch Role (top-right) to "Governance Approver (GOV)" to approve.'}
+              {skuStatus === 'Pending approval' && isApprover && '📌 Ready for final approval: review all sections and click "Final Release (SAP & Channels)".'}
               {skuStatus === 'Approved' && '✅ Approved & Live: ready for SAP Migration Export and Sales Channel Feeds.'}
             </span>
           </div>
@@ -1016,7 +1026,7 @@ export default function MaterialModule({ onBack }) {
         </div>
       )}
 
-      {/* 8 Clean Step Tabs */}
+      {/* Step tabs */}
       <ul className="nav nav-pills mb-3 border-bottom pb-2 gap-1 flex-wrap">
         {VIEW_DEFS.map(v => {
           const vs = skuDetail?.view_statuses?.find(s => s.view_id === v.id);
@@ -1321,6 +1331,9 @@ export default function MaterialModule({ onBack }) {
                   )}
                 </div>
               )}
+
+              {activeViewTab === 'hierarchy' && <HierarchyStep data={viewFormData} onChange={setViewFormData} disabled={['Done', 'Not started'].includes(currentViewStatus?.status)} />}
+              {activeViewTab === 'packing' && <PackingStep data={viewFormData} onChange={setViewFormData} disabled={['Done', 'Not started'].includes(currentViewStatus?.status)} baseUnit={skuDetail?.views?.basic?.meins} />}
 
               {/* SECTION 2: IMAGES & DETAILS */}
               {activeViewTab === 'content' && (

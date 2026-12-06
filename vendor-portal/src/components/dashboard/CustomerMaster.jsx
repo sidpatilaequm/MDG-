@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import FormField from '../common/FormField';
+import CustomerQualification from './CustomerQualification';
+import { downloadFile, openFile } from '../../utils/portalApi';
 
 // Step 1 documents: what we read from each, and friendly names for the fields they fill in.
 const STEP1_DOCS = [
@@ -24,6 +27,10 @@ const FIELD_LABELS = {
   bank_acct: 'Account number', acct_holder: 'Account holder', bank_name: 'Bank name', bank_country: 'Bank country',
   cin: 'CIN', udyam: 'Udyam number', msme_type: 'MSME type',
 };
+
+// The steps in the order they're shown. Ids are fixed (validation messages point at them); the number is the position here.
+const STEPS = [['0', 'Documents'], ['1', 'General data'], ['2', 'Tax & GST'], ['3', 'Finance (company code)'], ['4', 'Sales area'], ['5', 'Bank & documents'], ['7', 'Qualification'], ['6', 'Review & export']];
+const stepNo = (id) => STEPS.findIndex((x) => x[0] === String(id)) + 1;
 
 // Indian GST State Codes
 const GST_STATES = {
@@ -93,6 +100,12 @@ export default function CustomerMaster({ onBack }) {
   const [pinInfo, setPinInfo] = useState(null);
   const [pinLookup, setPinLookup] = useState('idle'); // idle | loading | found | notfound
   const AREA_TIERS = ['Tier 1', 'Tier 2', 'Tier 3'];
+  const [salesAreas, setSalesAreas] = useState([]);
+  const [transporters, setTransporters] = useState([]);
+  useEffect(() => {
+    axios.get('/api/transport/sales-areas').then(r => setSalesAreas(r.data)).catch(() => {});
+    axios.get('/api/transport/transporters').then(r => setTransporters(r.data)).catch(() => {});
+  }, []);
 
   // Load Metadata
   useEffect(() => {
@@ -245,6 +258,9 @@ export default function CustomerMaster({ onBack }) {
           phone: updated.phone,
           mobile: updated.mobile,
           email: updated.email,
+          contact_person: updated.contact_person,
+          tan: updated.tan,
+          bank_branch: updated.bank_branch,
           gstin: updated.gstin,
           pan: updated.pan,
           gst_reg_type: updated.gst_reg_type,
@@ -319,8 +335,23 @@ export default function CustomerMaster({ onBack }) {
         ...currentReq,
         sales_area_data: { ...(currentReq.sales_area_data || {}), [field]: value }
       };
+      // Changing one of the three by hand means the request no longer follows the chosen sales area.
+      if (['sales_org', 'dist_channel', 'division'].includes(field)) updated.sales_area_data.sales_area_id = null;
     }
     triggerAutosave(updated);
+  };
+
+  // A sales area brings its sales, finance and tax values along. Values it doesn't define stay as they are.
+  const applySalesArea = (id) => {
+    const area = salesAreas.find(a => a.id === id);
+    const { company_code, recon_account, fin_pay_terms, tax_class, ...sales } = area?.data || {};
+    const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
+    triggerAutosave({
+      ...currentReq,
+      sales_area_data: { ...(currentReq.sales_area_data || {}), ...given(sales), sales_area_id: id || null },
+      company_code_data: { ...(currentReq.company_code_data || {}), ...given({ company_code, recon_account, fin_pay_terms }) },
+      tax_classifications: tax_class ? (currentReq.tax_classifications || []).map(t => ({ ...t, tax_class })) : currentReq.tax_classifications,
+    });
   };
 
   // PIN code lookup. With fill=true it fills District, City, State and Country, and suggests a tier
@@ -341,6 +372,8 @@ export default function CustomerMaster({ onBack }) {
           city: info.city,
           region: info.region,
           country: info.country,
+          // Zone and first-choice transporter follow the PIN; both can be changed in Sales area.
+          sales_area_data: { ...(base.sales_area_data || {}), transport_zone: info.transport_zone || null, transporter_id: info.transporters?.[0]?.id || null },
         };
         if (!base.area_tier || base.area_tier === tierSuggestedRef.current) {
           next.area_tier = info.suggested_tier;
@@ -447,7 +480,7 @@ export default function CustomerMaster({ onBack }) {
       .catch(err => {
         const issues = err.response?.data?.detail?.issues || [];
         const msg = err.response?.data?.detail?.message || "Validation failed.";
-        alert(`${msg}\n` + issues.map(i => `• [Tab ${Number(i.tab) + 1}] ${i.message}`).join('\n'));
+        alert(`${msg}\n` + issues.map(i => `• [Step ${stepNo(i.tab)}] ${i.message}`).join('\n'));
       })
       .finally(() => setSubmitting(false));
   };
@@ -469,8 +502,15 @@ export default function CustomerMaster({ onBack }) {
   // Export File (CSV / JSON)
   const handleExport = (fmt) => {
     if (!currentReq) return;
-    window.open(`/api/customer-master/requests/${currentReq.id}/export?format=${fmt}`, '_blank');
+    downloadFile(`/api/customer-master/requests/${currentReq.id}/export?format=${fmt}`, `${currentReq.request_no}_SAP_CMR.${fmt}`);
   };
+
+  // What we know about transport to the customer's PIN, shown under the transporter field.
+  const serving = pinInfo?.transporters || [];
+  const chosenRates = serving.find(t => t.id === currentReq?.sales_area_data?.transporter_id)?.rates || [];
+  const transportHint = pinInfo?.pin
+    ? `${serving.length} ${serving.length === 1 ? 'transporter serves' : 'transporters serve'} ${pinInfo.pin}. ${chosenRates.length ? `Approved freight: ${chosenRates.map(r => `₹${r.rate} ${r.basis.toLowerCase()} (${r.truck_load})`).join('; ')}.` : 'No approved freight rate for the chosen transporter.'}`
+    : 'Assigned from the customer PIN. You can change it.';
 
   // Total Issues Count
   const totalIssues = currentReq?.validation_issues?.length || 0;
@@ -908,15 +948,7 @@ export default function CustomerMaster({ onBack }) {
       {/* 6-Step Horizontal Tabs (Screenshot 4) */}
       <div className="card border-0 shadow-sm rounded-3 mb-4">
         <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
-          {[
-            { id: '0', label: '1 Documents' },
-            { id: '1', label: '2 General data' },
-            { id: '2', label: '3 Tax & GST' },
-            { id: '3', label: '4 Finance (company code)' },
-            { id: '4', label: '5 Sales area' },
-            { id: '5', label: '6 Bank & documents' },
-            { id: '6', label: '7 Review & export' },
-          ].map(tab => {
+          {STEPS.map(([id, name], i) => ({ id, label: `${i + 1} ${name}` })).map(tab => {
             const count = tabCounts[tab.id] || 0;
             const isActive = activeTab === tab.id;
             return (
@@ -983,9 +1015,9 @@ export default function CustomerMaster({ onBack }) {
                               ) : (
                                 <>
                                   {uploaded && (
-                                    <a href={`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`} target="_blank" rel="noreferrer" className="btn btn-sm btn-outline-secondary">
+                                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => openFile(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`)}>
                                       <i className="fas fa-eye me-1"></i>View
-                                    </a>
+                                    </button>
                                   )}
                                   {isEditable && (
                                     <label className="btn btn-sm btn-primary mb-0" style={{ backgroundColor: '#005A5B', borderColor: '#005A5B' }}>
@@ -1382,6 +1414,8 @@ export default function CustomerMaster({ onBack }) {
                       onChange={(e) => handleFieldChange('general', 'email', e.target.value)}
                     />
                   </div>
+
+                  <FormField label="Contact person" disabled={!isEditable} value={currentReq.contact_person} onChange={(v) => handleFieldChange('general', 'contact_person', v)} maxLength={40} />
                 </div>
 
                 <div className="d-flex justify-content-end mt-4">
@@ -1661,6 +1695,8 @@ export default function CustomerMaster({ onBack }) {
                       onChange={(e) => handleFieldChange('company_code', 'tol_group', e.target.value)}
                     />
                   </div>
+
+                  <FormField label="Credit limit" sap="KNKK-KLIMK" disabled={!isEditable} value={currentReq.company_code_data?.credit_limit} onChange={(v) => handleFieldChange('company_code', 'credit_limit', v)} col="col-md-6" maxLength={16} inputMode="decimal" />
                 </div>
 
                 <div className="d-flex justify-content-between mt-4">
@@ -1681,6 +1717,8 @@ export default function CustomerMaster({ onBack }) {
                 <p className="text-muted small mb-3">Order processing, delivering plant, pricing and commercial terms.</p>
 
                 <div className="row g-3 mb-4">
+                  <FormField col="col-12" label="Sales area" disabled={!isEditable} value={currentReq.sales_area_data?.sales_area_id} placeholder="Choose a sales area to fill in the values below…"
+                    options={salesAreas.map(a => [a.id, a.label])} onChange={applySalesArea} hint="Also fills company code, reconciliation account, payment terms and tax classification." />
                   <div className="col-md-4">
                     <label className="form-label small fw-semibold text-muted mb-1 d-flex justify-content-between">
                       <span>Sales Org *</span>
@@ -1865,6 +1903,21 @@ export default function CustomerMaster({ onBack }) {
                       ))}
                     </select>
                   </div>
+
+                  <div className="col-12"><h6 className="fw-bold text-dark border-bottom pb-2 mb-0 mt-2">Orders</h6></div>
+                  <FormField label="Sales district" sap="KNVV-BZIRK" disabled={!isEditable} value={currentReq.sales_area_data?.sales_district} onChange={(v) => handleFieldChange('sales_area', 'sales_district', v)} upper maxLength={6} ph="e.g. IN0004" />
+                  <FormField label="Customer group" sap="KNVV-KDGRP" disabled={!isEditable} value={currentReq.sales_area_data?.cust_group} onChange={(v) => handleFieldChange('sales_area', 'cust_group', v)} upper maxLength={2} ph="e.g. 02" />
+                  <FormField label="Sales office" sap="KNVV-VKBUR" disabled={!isEditable} value={currentReq.sales_area_data?.sales_office} onChange={(v) => handleFieldChange('sales_area', 'sales_office', v)} upper maxLength={4} ph="e.g. BH01" />
+                  <FormField label="Sales group" sap="KNVV-VKGRP" disabled={!isEditable} value={currentReq.sales_area_data?.sales_group} onChange={(v) => handleFieldChange('sales_area', 'sales_group', v)} upper maxLength={3} ph="e.g. 078" />
+                  <FormField label="Authorization group" sap="KNVV-BEGRU" disabled={!isEditable} value={currentReq.sales_area_data?.auth_group} onChange={(v) => handleFieldChange('sales_area', 'auth_group', v)} upper maxLength={4} />
+                  <FormField label="Account at customer" sap="KNVV-EIKTO" disabled={!isEditable} value={currentReq.sales_area_data?.account_at_customer} onChange={(v) => handleFieldChange('sales_area', 'account_at_customer', v)} maxLength={12} hint="Our account number in their books" />
+                  <FormField label="Order probability (%)" sap="KNVV-AWAHR" disabled={!isEditable} value={currentReq.sales_area_data?.order_probability} onChange={(v) => handleFieldChange('sales_area', 'order_probability', v)} maxLength={3} inputMode="numeric" />
+
+                  <div className="col-12"><h6 className="fw-bold text-dark border-bottom pb-2 mb-0 mt-2">Transport</h6></div>
+                  <FormField label="Transportation zone" sap="ADRC-TRANSPZONE" disabled={!isEditable} value={currentReq.sales_area_data?.transport_zone} onChange={(v) => handleFieldChange('sales_area', 'transport_zone', v)} upper maxLength={10} hint="Filled from the PIN code master" />
+                  <FormField col="col-md-8" label="Transporter" sap="KNVP-PARVW" disabled={!isEditable} value={currentReq.sales_area_data?.transporter_id} placeholder="No transporter"
+                    options={transporters.map(t => [t.id, `${t.name}${t.sap_vendor ? ` · SAP vendor ${t.sap_vendor}` : ' · no SAP vendor number yet'}`])}
+                    onChange={(v) => handleFieldChange('sales_area', 'transporter_id', Number(v) || null)} hint={transportHint} />
                 </div>
 
                 <div className="d-flex justify-content-between mt-4">
@@ -1931,6 +1984,9 @@ export default function CustomerMaster({ onBack }) {
                     />
                   </div>
 
+                  <FormField label="Bank name" sap="BNKA-BANKA" disabled={!isEditable} value={currentReq.bank_name} onChange={(v) => handleFieldChange('general', 'bank_name', v)} col="col-md-6" maxLength={60} />
+                  <FormField label="Branch" sap="BNKA-BRNCH" disabled={!isEditable} value={currentReq.bank_branch} onChange={(v) => handleFieldChange('general', 'bank_branch', v)} col="col-md-6" maxLength={40} />
+
                   <div className="col-md-6">
                     <label className="form-label small fw-semibold text-muted mb-1">CIN / LLPIN</label>
                     <input
@@ -1954,6 +2010,8 @@ export default function CustomerMaster({ onBack }) {
                       onChange={(e) => handleFieldChange('general', 'udyam', e.target.value.toUpperCase())}
                     />
                   </div>
+
+                  <FormField label="TAN" disabled={!isEditable} value={currentReq.tan} onChange={(v) => handleFieldChange('general', 'tan', v)} col="col-md-6" upper maxLength={10} ph="ABCD12345E" />
                 </div>
 
                 <h5 className="fw-bold mb-1 text-dark mt-4">Supporting documents & Smart Verification</h5>
@@ -2000,14 +2058,13 @@ export default function CustomerMaster({ onBack }) {
                         <div className="d-flex align-items-center gap-2">
                           {uploaded ? (
                             <>
-                              <a
-                                href={`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`}
-                                target="_blank"
-                                rel="noreferrer"
+                              <button
+                                type="button"
+                                onClick={() => openFile(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`)}
                                 className="btn btn-sm btn-outline-secondary"
                               >
                                 <i className="fas fa-eye me-1"></i>View
-                              </a>
+                              </button>
                               {isEditable && (
                                 <button
                                   type="button"
@@ -2056,6 +2113,37 @@ export default function CustomerMaster({ onBack }) {
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('4')}>
                     &larr; Sales area
                   </button>
+                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('7')}>
+                    Next: Qualification &rarr;
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ---------------- QUALIFICATION: questionnaire, NDA & contract ---------------- */}
+            {activeTab === '7' && meta?.qualification && currentReq.qualification && (
+              <div>
+                <CustomerQualification
+                  key={currentReq.id}
+                  request={currentReq}
+                  def={meta.qualification}
+                  editable={['DRAFT', 'REJECTED', 'SUBMITTED'].includes(currentReq.status)}
+                  uploadingDoc={uploadingDoc}
+                  onUpload={handleDocUpload}
+                  onDeleteDoc={(docId) => {
+                    if (!window.confirm('Remove this document?')) return;
+                    axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
+                      .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
+                      .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
+                      .catch(() => alert('The document could not be removed.'));
+                  }}
+                  onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
+                  onStatus={setAutosaveStatus}
+                />
+                <div className="d-flex justify-content-between mt-4">
+                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('5')}>
+                    &larr; Bank & documents
+                  </button>
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('6')}>
                     Next: Review & export &rarr;
                   </button>
@@ -2079,7 +2167,7 @@ export default function CustomerMaster({ onBack }) {
                     <ul className="mb-0 ps-3 small">
                       {currentReq.validation_issues.map((iss, idx) => (
                         <li key={idx} className="mb-1">
-                          <span className="badge bg-secondary me-2">Tab {Number(iss.tab) + 1}</span>
+                          <span className="badge bg-secondary me-2">Step {stepNo(iss.tab)}</span>
                           <span className="text-dark fw-semibold">{iss.message}</span>
                           <button
                             type="button"
@@ -2177,6 +2265,9 @@ export default function CustomerMaster({ onBack }) {
                     <div className="col-md-3"><strong>Recon Account:</strong> {currentReq.company_code_data?.recon_account || '140000'}</div>
                     <div className="col-md-3"><strong>Sales Org:</strong> {currentReq.sales_area_data?.sales_org || '1000'}</div>
                     <div className="col-md-3"><strong>Delivering Plant:</strong> {currentReq.sales_area_data?.del_plant || '1001'}</div>
+                    <div className="col-md-3"><strong>Transporter:</strong> {transporters.find(t => t.id === currentReq.sales_area_data?.transporter_id)?.name || '—'}</div>
+                    <div className="col-md-3"><strong>Questionnaire:</strong> {currentReq.qualification?.answered || 0} of {currentReq.qualification?.questions || 0} answered</div>
+                    <div className="col-md-6"><strong>Qualification:</strong> {currentReq.qualification?.result?.outcome ? `${currentReq.qualification.result.outcome} (${currentReq.qualification.result.total}/100)` : 'Not scored yet'}</div>
                   </div>
                 </div>
               </div>

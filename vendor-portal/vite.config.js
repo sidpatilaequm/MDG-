@@ -54,6 +54,14 @@ export default defineConfig({
         target: WORKFLOW_TARGET,
         changeOrigin: true,
       },
+      '/api/material-hierarchies': {
+        target: WORKFLOW_TARGET,
+        changeOrigin: true,
+      },
+      '/api/transport': {
+        target: WORKFLOW_TARGET,
+        changeOrigin: true,
+      },
       '/api/skus': {
         target: WORKFLOW_TARGET,
         changeOrigin: true,

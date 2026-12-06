@@ -107,6 +107,17 @@ def on_startup():
     init_db()
     from services.report_schedules import start_scheduler
     start_scheduler()
+    # Tables and columns of the newer modules. Each request also checks, so a failure here is not fatal.
+    from database import SessionLocal
+    for module in (customer_master.ensure_extra_columns, customer_master.qualification.ensure_schema, transport.ensure_schema, material_extras.ensure_schema):
+        session = SessionLocal()
+        try:
+            module(session)
+        except Exception as e:
+            session.rollback()
+            print(f"[startup] {module.__module__}.{module.__name__} skipped: {e.__class__.__name__}: {e}")
+        finally:
+            session.close()
 
 
 @app.on_event("shutdown")
@@ -131,6 +142,8 @@ import routers.vendor_stock_import_report as vendor_stock_import_report
 import routers.sku_studio as sku_studio
 import routers.customer_master as customer_master
 import routers.bom as bom
+import routers.material_extras as material_extras
+import routers.transport as transport
 
 app.include_router(onboarding_dashboard.router)
 app.include_router(vendors.router)
@@ -149,6 +162,8 @@ app.include_router(vendor_stock_import_report.router)
 app.include_router(sku_studio.router)
 app.include_router(customer_master.router)
 app.include_router(bom.router)
+app.include_router(material_extras.router)
+app.include_router(transport.router)
 
 
 def _uid(prefix: str = "") -> str:

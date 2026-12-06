@@ -9,14 +9,25 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from database import get_db
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 import pypdf
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-router = APIRouter(prefix="/api/customer-master", tags=["Customer Master Request"])
+from routers import customer_qualification as qualification
+from routers.portal_auth import PortalUser, require_staff, require_user
+
+
+def _guard(request: Request, db: Session = Depends(get_db)) -> None:
+    """Everything here needs a staff login, except the picklists (also used as the deploy health check)."""
+    if request.url.path.rstrip("/").endswith("/customer-master/meta"):
+        return
+    require_staff(require_user(request, db))
+
+
+router = APIRouter(prefix="/api/customer-master", tags=["Customer Master Request"], dependencies=[Depends(_guard)])
 
 
 # ===================================================================== #
@@ -88,38 +99,52 @@ def suggest_area_tier(district: str, state_code: str) -> str:
     return "Tier 3"
 
 
-_AREA_TIER_COLUMN_READY = False
+# Columns added after the tables were first created, as (table, column, type).
+_EXTRA_COLUMNS = [
+    ("customer_requests", "area_tier", "VARCHAR(10)"), ("customer_requests", "contact_person", "VARCHAR(40)"),
+    ("customer_requests", "tan", "VARCHAR(10)"), ("customer_requests", "bank_branch", "VARCHAR(40)"),
+    ("customer_company_code", "credit_limit", "VARCHAR(18)"),
+    ("customer_sales_area", "sales_area_id", "VARCHAR(20)"), ("customer_sales_area", "auth_group", "VARCHAR(4)"),
+    ("customer_sales_area", "account_at_customer", "VARCHAR(12)"), ("customer_sales_area", "order_probability", "VARCHAR(3)"),
+    ("customer_sales_area", "transport_zone", "VARCHAR(10)"), ("customer_sales_area", "transporter_id", "INT"),
+]
+_EXTRA_COLUMNS_READY = False
 
 
-def _ensure_area_tier_column(db: Session) -> None:
-    """Adds customer_requests.area_tier the first time it's needed (no separate migration step)."""
-    global _AREA_TIER_COLUMN_READY
-    if _AREA_TIER_COLUMN_READY:
+def ensure_extra_columns(db: Session) -> None:
+    """Adds the columns above the first time they're needed (no separate migration step)."""
+    global _EXTRA_COLUMNS_READY
+    if _EXTRA_COLUMNS_READY:
         return
-    exists = db.execute(text(
-        "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
-        "AND table_name = 'customer_requests' AND column_name = 'area_tier'"
-    )).scalar()
-    if not exists:
-        db.execute(text("ALTER TABLE customer_requests ADD COLUMN area_tier VARCHAR(10) NULL"))
-        db.commit()
-    _AREA_TIER_COLUMN_READY = True
+    have = {(r[0], r[1]) for r in db.execute(text(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name IN ('customer_requests', 'customer_company_code', 'customer_sales_area')")).all()}
+    for table, column, kind in _EXTRA_COLUMNS:
+        if (table, column) not in have:
+            db.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NULL"))
+    db.commit()
+    _EXTRA_COLUMNS_READY = True
 
 
 @router.get("/pincode/{pin}")
-def lookup_pincode(pin: str):
-    """District, city, state (GST code), localities and a suggested area tier for an Indian PIN."""
+def lookup_pincode(pin: str, db: Session = Depends(get_db)):
+    """District, city, state (GST code), localities, area tier, transportation zone and transporters for an Indian PIN."""
     pin = (pin or "").strip()
     if not re.fullmatch(r"[1-9]\d{5}", pin):
         raise HTTPException(status_code=400, detail="PIN must be 6 digits")
-    row = _pin_data().get(pin)
+    from routers import transport
+    transport.ensure_schema(db)
+    own = db.execute(text("SELECT city, district, region FROM transport_pins WHERE pin = :p"), {"p": pin}).mappings().first()
+    row = _pin_data().get(pin) or ((own["district"] or own["city"], own["region"], []) if own else None)
     if not row:
         raise HTTPException(status_code=404, detail="PIN code not found")
     district, state_code, localities = row
+    if own:  # what we maintain ourselves wins over the India Post list
+        district, state_code = own["district"] or district, own["region"]
     return {
-        "pin": pin,
+        **transport.info_for_pin(db, pin),
         "district": district.title(),
-        "city": _city_for(district, state_code),
+        "city": own["city"] if own else _city_for(district, state_code),
         "region": state_code,
         "state": GST_STATE_CODES.get(state_code, ""),
         "country": "IN",
@@ -260,8 +285,13 @@ def validate_request_data(req: Dict[str, Any], docs: List[Dict[str, Any]]) -> Li
         if pan.strip().upper() != gst_pan:
             issues.append({"tab": "2", "field": "pan", "message": f"PAN ({pan}) must match characters 3-12 of GSTIN ({gst_pan})"})
 
+    if req.get("tan") and not re.fullmatch(r"[A-Z]{4}\d{5}[A-Z]", req["tan"]):
+        issues.append({"tab": "2", "field": "tan", "message": "TAN must look like ABCD12345E"})
+
     # Tab 3: Finance (Company Code)
     comp = req.get("company_code_data") or {}
+    if comp.get("credit_limit") and not re.fullmatch(r"\d{1,13}(\.\d{1,2})?", comp["credit_limit"]):
+        issues.append({"tab": "3", "field": "credit_limit", "message": "Credit limit must be an amount, digits only"})
     if not comp.get("company_code"):
         issues.append({"tab": "3", "field": "company_code", "message": "Company code is mandatory"})
     if not comp.get("recon_account"):
@@ -292,6 +322,9 @@ def validate_request_data(req: Dict[str, Any], docs: List[Dict[str, Any]]) -> Li
     if not sales.get("acct_assign"):
         issues.append({"tab": "4", "field": "acct_assign", "message": "Account assignment group is mandatory"})
 
+    if sales.get("order_probability") and not re.fullmatch(r"100|\d{1,2}", sales["order_probability"]):
+        issues.append({"tab": "4", "field": "order_probability", "message": "Order probability must be a whole number from 0 to 100"})
+
     # Tab 5: Bank & Supporting Documents
     if req.get("ifsc") and not is_valid_ifsc(req.get("ifsc")):
         issues.append({"tab": "5", "field": "ifsc", "message": "Invalid IFSC code format (e.g. SBIN0001234)"})
@@ -316,6 +349,11 @@ def validate_request_data(req: Dict[str, Any], docs: List[Dict[str, Any]]) -> Li
     if (req.get("udyam") or req.get("msme_type")) and "msme_cert" not in uploaded_doc_types:
         issues.append({"tab": "0", "field": "doc_msme_cert", "message": "MSME Certificate is required when Udyam is maintained"})
 
+    # Tab 7: Qualification. Only the NDA and the contract are mandatory there.
+    for d in qualification.DOCUMENTS:
+        if d.get("mandatory") and d["code"] not in uploaded_doc_types:
+            issues.append({"tab": "7", "field": f"doc_{d['code']}", "message": f"{d['name']} is required"})
+
     return issues
 
 
@@ -332,6 +370,7 @@ def get_metadata():
             {"id": "3", "key": "finance", "label": "Finance (company code)", "sapRole": "FLCU00 (KNB1)"},
             {"id": "4", "key": "sales", "label": "Sales area", "sapRole": "FLCU01 (KNVV)"},
             {"id": "5", "key": "bank", "label": "Bank & documents", "sapRole": "Bank & KYC"},
+            {"id": "7", "key": "qualification", "label": "Qualification", "sapRole": "Questionnaire, NDA & contract"},
             {"id": "6", "key": "review", "label": "Review & export", "sapRole": "Audit & Export"},
         ],
         "picklists": {
@@ -428,7 +467,8 @@ def get_metadata():
             {"code": "inc_cert", "name": "Certificate of Incorporation / Partnership Deed", "mandatory": False, "formats": "PDF, PNG, JPG"},
             {"code": "cheque", "name": "Cancelled Cheque / Bank Statement", "mandatory": True, "formats": "PDF, PNG, JPG"},
             {"code": "msme_cert", "name": "MSME Udyam Certificate", "mandatory": False, "formats": "PDF, PNG, JPG"},
-        ]
+        ],
+        "qualification": qualification.definition(),
     }
 
 
@@ -528,7 +568,7 @@ def create_customer_request(db: Session = Depends(get_db)):
 @router.get("/requests/{id}")
 def get_customer_request(id: int, db: Session = Depends(get_db)):
     """Load a customer request with full child records, documents, and live validation issues."""
-    _ensure_area_tier_column(db)
+    ensure_extra_columns(db)
     req_row = db.execute(text("SELECT * FROM customer_requests WHERE id = :id"), {"id": id}).mappings().first()
     if not req_row:
         raise HTTPException(status_code=404, detail="Customer request not found")
@@ -567,7 +607,8 @@ def get_customer_request(id: int, db: Session = Depends(get_db)):
     req_data["validation_issues"] = issues
 
     # Compute issue counts per tab
-    tab_counts = {"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0}
+    req_data["qualification"] = qualification.load(db, id)
+    tab_counts = {"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0, "7": 0}
     for iss in issues:
         t = iss.get("tab")
         if t in tab_counts:
@@ -591,7 +632,7 @@ def autosave_customer_request(
     db: Session = Depends(get_db)
 ):
     """Autosave endpoint (debounced 700ms in frontend). Only editable if status is DRAFT or REJECTED."""
-    _ensure_area_tier_column(db)
+    ensure_extra_columns(db)
     req_row = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).first()
     if not req_row:
         raise HTTPException(status_code=404, detail="Customer request not found")
@@ -606,10 +647,10 @@ def autosave_customer_request(
         allowed_fields = [
             "bp_grouping", "bp_category", "title", "name1", "name2", "search_term",
             "language", "house_no", "street", "street2", "district", "city",
-            "postal_code", "country", "region", "area_tier", "phone", "mobile", "email",
+            "postal_code", "country", "region", "area_tier", "contact_person", "phone", "mobile", "email",
             "gstin", "pan", "gst_reg_type", "gst_status", "gst_reg_date",
-            "constitution", "cin", "udyam", "msme_type",
-            "bank_country", "ifsc", "bank_acct", "acct_holder", "bank_name"
+            "constitution", "cin", "udyam", "msme_type", "tan",
+            "bank_country", "ifsc", "bank_acct", "acct_holder", "bank_name", "bank_branch"
         ]
         for field in allowed_fields:
             if field in payload.general:
@@ -623,7 +664,7 @@ def autosave_customer_request(
     if payload.company_code:
         comp_fields = [
             "company_code", "recon_account", "sort_key", "fin_pay_terms", "pay_methods",
-            "tol_group", "dunning", "cash_group", "pay_history", "wht_type", "wht_code", "wht_liable"
+            "tol_group", "dunning", "cash_group", "pay_history", "wht_type", "wht_code", "wht_liable", "credit_limit"
         ]
         comp_clauses = []
         comp_params: Dict[str, Any] = {"id": id}
@@ -648,7 +689,8 @@ def autosave_customer_request(
             "sales_group", "cust_group", "currency", "pricing_proc", "price_group",
             "price_list", "stat_group", "kvgr1", "kvgr2", "kvgr3", "kvgr4", "kvgr5",
             "ship_cond", "del_plant", "del_priority", "order_comb", "inco1", "inco2",
-            "sales_pay_terms", "acct_assign"
+            "sales_pay_terms", "acct_assign", "sales_area_id", "auth_group", "account_at_customer",
+            "order_probability", "transport_zone", "transporter_id"
         ]
         sales_clauses = []
         sales_params: Dict[str, Any] = {"id": id}
@@ -682,6 +724,17 @@ def autosave_customer_request(
 
     db.commit()
     return {"status": "success", "message": "Autosaved successfully"}
+
+
+@router.put("/requests/{id}/qualification")
+def save_qualification(id: int, patch: Dict[str, Any], db: Session = Depends(get_db), user: PortalUser = Depends(require_staff)):
+    """Saves the changed answers and scores. Stays open while the request is under review, so finance can add its part."""
+    status = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).scalar()
+    if status is None:
+        raise HTTPException(status_code=404, detail="Customer request not found")
+    if status not in ("DRAFT", "REJECTED", "SUBMITTED"):
+        raise HTTPException(status_code=400, detail="This request is already approved, so the questionnaire can no longer be changed.")
+    return qualification.save(db, id, patch, user.email)
 
 
 class BatchDeleteRequestsPayload(BaseModel):
@@ -1334,6 +1387,10 @@ async def upload_customer_document(
     Upload document copy (GST, PAN, INC, Cheque, MSME).
     Verifies magic bytes, reads text with PyPDF, and validates against customer data.
     """
+    if doc_type not in STEP1_DOCS and doc_type not in qualification.DOC_CODES:
+        raise HTTPException(status_code=400, detail="Unknown document type")
+    if db.execute(text("SELECT 1 FROM customer_requests WHERE id = :id"), {"id": id}).first() is None:
+        raise HTTPException(status_code=404, detail="Customer request not found")
     content = await file.read()
     if len(content) == 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
@@ -1402,17 +1459,25 @@ async def upload_customer_document(
         analysis = await run_in_threadpool(_analyze_step1_document, db, id, doc_type, content, file.filename or storage_name)
         fills = analysis["fills"]
         if fills:
-            _ensure_area_tier_column(db)
+            ensure_extra_columns(db)
             sets = ", ".join(f"{k} = :{k}" for k in fills)
             db.execute(text(f"UPDATE customer_requests SET {sets}, updated_at = NOW() WHERE id = :id"), {**fills, "id": id})
+            if fills.get("postal_code"):
+                from routers import transport
+                transport.assign_to_customer(db, id, fills["postal_code"])
         checks = analysis["checks"]
         if checks and all(c.get("verified") for c in checks):
             extract_note, note_kind = "Verified: " + "; ".join(c["summary"] for c in checks if c.get("summary")), "ok"
         elif checks:
             extract_note, note_kind = "; ".join(f"{c['title']}: {c['summary']}" for c in checks), "warn"
 
-    # Remove existing doc of same type for this request
-    db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt"), {"id": id, "dt": doc_type})
+    if doc_type in qualification.DOC_CODES:
+        # Several files are fine here (three years of accounts, two tax returns); only the same file again is ignored.
+        extract_note, note_kind = "Uploaded.", "ok"
+        db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt AND sha256 = :s"), {"id": id, "dt": doc_type, "s": sha256})
+    else:
+        # Remove existing doc of same type for this request
+        db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt"), {"id": id, "dt": doc_type})
 
     # Insert document record
     insert_sql = text("""
@@ -1499,6 +1564,11 @@ def export_customer_request_sap(
     req_data = get_customer_request(id, db)
     comp = req_data.get("company_code_data") or {}
     sales = req_data.get("sales_area_data") or {}
+    carrier = None
+    if sales.get("transporter_id"):
+        from routers import transport
+        transport.ensure_schema(db)
+        carrier = db.execute(text("SELECT sap_vendor, partner_function FROM transporters WHERE id = :id"), {"id": sales["transporter_id"]}).mappings().first()
 
     sap_fields = {
         # General & Address (BUT000 / ADRC)
@@ -1523,6 +1593,7 @@ def export_customer_request_sap(
         # Tax (DFKKBPTAXNUM / J_1IPANNO)
         "DFKKBPTAXNUM-TAXNUM": req_data.get("gstin"),
         "J_1IPANNO": req_data.get("pan"),
+        "ZZ-TAN": req_data.get("tan"),
         # Finance - FLCU00 (KNB1 / KNBW)
         "KNB1-BUKRS": comp.get("company_code"),
         "KNB1-AKONT": comp.get("recon_account"),
@@ -1530,6 +1601,7 @@ def export_customer_request_sap(
         "KNB1-ZWELS": comp.get("pay_methods"),
         "KNB1-ZUAWA": comp.get("sort_key"),
         "KNB1-TOGRU": comp.get("tol_group"),
+        "KNKK-KLIMK": comp.get("credit_limit"),
         # Sales Area - FLCU01 (KNVV)
         "KNVV-VKORG": sales.get("sales_org"),
         "KNVV-VTWEG": sales.get("dist_channel"),
@@ -1542,11 +1614,22 @@ def export_customer_request_sap(
         "KNVV-INCO2": sales.get("inco2"),
         "KNVV-ZTERM": sales.get("sales_pay_terms"),
         "KNVV-KTGRD": sales.get("acct_assign"),
+        "KNVV-BZIRK": sales.get("sales_district"),
+        "KNVV-KDGRP": sales.get("cust_group"),
+        "KNVV-VKBUR": sales.get("sales_office"),
+        "KNVV-VKGRP": sales.get("sales_group"),
+        "KNVV-BEGRU": sales.get("auth_group"),
+        "KNVV-EIKTO": sales.get("account_at_customer"),
+        "KNVV-AWAHR": sales.get("order_probability"),
+        "ADRC-TRANSPZONE": sales.get("transport_zone"),
+        "KNVP-PARVW": carrier["partner_function"] if carrier else None,
+        "KNVP-LIFNR": carrier["sap_vendor"] if carrier else None,
         # Bank (LFBK / BUT0BK)
         "BUT0BK-BANKS": req_data.get("bank_country"),
         "BUT0BK-BANKL": req_data.get("ifsc"),
         "BUT0BK-BANKN": req_data.get("bank_acct"),
         "BUT0BK-KOINH": req_data.get("acct_holder"),
+        "BNKA-BRNCH": req_data.get("bank_branch"),
     }
 
     if format.lower() == "json":

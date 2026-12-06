@@ -29,6 +29,8 @@ const RULES = [
   ['/api/locations', { target: WORKFLOW_TARGET, rewrite: (p) => p.replace(/^\/api\/locations/, '/api/locations/') }],
   ['/api/materials', { target: WORKFLOW_TARGET }],
   ['/api/skus', { target: WORKFLOW_TARGET }],
+  ['/api/material-hierarchies', { target: WORKFLOW_TARGET }],
+  ['/api/transport', { target: WORKFLOW_TARGET }],
   ['/api/customer-master', { target: WORKFLOW_TARGET }],
   ['/api/bom', { target: WORKFLOW_TARGET }],
   ['/api/employee/quote-comparison', { target: WORKFLOW_TARGET }],

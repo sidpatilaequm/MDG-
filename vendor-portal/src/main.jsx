@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 import * as Sentry from '@sentry/react'
+import { installPortalAuth } from './utils/portalApi'
+
+installPortalAuth()
 
 // Browser errors go to our own Bugsink (Sentry protocol) at /bugsink/. The DSN is a public
 // ingest key, safe to ship in the bundle. Only production builds report.

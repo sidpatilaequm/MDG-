@@ -7,13 +7,15 @@ from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 from database import get_db
+from routers import material_extras
+from routers.portal_auth import require_staff
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-router = APIRouter(prefix="/api/skus", tags=["SKU Studio"])
+router = APIRouter(prefix="/api/skus", tags=["SKU Studio"], dependencies=[Depends(require_staff)])
 
 
 # ===================================================================== #
@@ -82,6 +84,7 @@ def list_skus(
     category_id: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
+    material_extras.ensure_schema(db)
     query = """
     SELECT s.matnr, s.kind, s.category_id, s.prodh, s.matkl, s.status, s.created_by, s.created_at, s.updated_at,
            b.maktx, b.brand, b.meins, b.ean11, b.mtart,
@@ -130,7 +133,7 @@ def list_skus(
         skus.append({
             **dict(r),
             "views_done": done_count,
-            "views_total": 8,
+            "views_total": len(v_rows),
             "variant_count": var_count
         })
         
@@ -139,6 +142,7 @@ def list_skus(
 
 @router.post("")
 def create_sku(payload: CreateSkuRequest, db: Session = Depends(get_db)):
+    material_extras.ensure_schema(db)
     # Generate sequential 10-digit material number starting 100004531
     row = db.execute(text("SELECT MAX(CAST(matnr AS UNSIGNED)) FROM skus WHERE matnr REGEXP '^[0-9]+$'")).first()
     max_matnr = row[0] if row and row[0] else 100004530
@@ -178,11 +182,13 @@ def create_sku(payload: CreateSkuRequest, db: Session = Depends(get_db)):
     # Initialize View Statuses (Basic: To do, All others: Not started)
     views = [
         ('basic', 'To do', 'Master Data Lead'),
+        ('hierarchy', 'Not started', 'Master Data Lead'),
         ('content', 'Not started', 'Catalog Lead'),
         ('purchasing', 'Not started', 'Purchasing Lead'),
         ('sales', 'Not started', 'Sales Lead'),
         ('plant', 'Not started', 'Plant Manager'),
         ('warehouse', 'Not started', 'Warehouse Lead'),
+        ('packing', 'Not started', 'Warehouse Lead'),
         ('finance', 'Not started', 'Finance Controller'),
         ('tax', 'Not started', 'Tax Officer')
     ]
@@ -204,6 +210,7 @@ def create_sku(payload: CreateSkuRequest, db: Session = Depends(get_db)):
 
 @router.get("/{matnr}")
 def get_sku_detail(matnr: str, db: Session = Depends(get_db)):
+    material_extras.ensure_schema(db)
     sku = db.execute(text("SELECT * FROM skus WHERE matnr = :m"), {"m": matnr}).mappings().first()
     if not sku:
         raise HTTPException(404, f"SKU {matnr} not found")
@@ -253,7 +260,8 @@ def get_sku_detail(matnr: str, db: Session = Depends(get_db)):
             "plant": dict(plant) if plant else {},
             "warehouse": dict(warehouse) if warehouse else {},
             "finance": dict(finance) if finance else {},
-            "tax": dict(tax_view) if tax_view else {}
+            "tax": dict(tax_view) if tax_view else {},
+            **material_extras.get_step_data(db, matnr),
         },
         "variants": [dict(v) for v in variants],
         "uoms": [dict(u) for u in uoms],
@@ -283,6 +291,13 @@ def update_view(matnr: str, vid: str, payload: UpdateViewRequest, db: Session = 
         "finance": "sku_finance",
         "tax": "sku_tax"
     }
+    if vid in material_extras.NEW_STEPS:
+        material_extras.save_step(db, matnr, vid, payload.data)
+        db.execute(text("UPDATE sku_view_status SET status = 'In progress', updated_at = NOW() WHERE matnr = :m AND view_id = :vid AND status = 'To do'"),
+                   {"m": matnr, "vid": vid})
+        db.commit()
+        return {"message": f"View {vid} updated successfully"}
+
     table = table_map.get(vid)
     if not table:
         raise HTTPException(400, f"Invalid view ID: {vid}")
@@ -437,6 +452,8 @@ class WorkflowActionRequest(BaseModel):
 
 
 def validate_view_data(db: Session, matnr: str, vid: str, sku: dict) -> List[str]:
+    if vid in material_extras.NEW_STEPS:
+        return material_extras.validate_step(db, matnr, vid)
     errors = []
     if vid == "basic":
         basic = db.execute(text("SELECT * FROM sku_basic WHERE matnr = :m"), {"m": matnr}).mappings().first()
@@ -620,7 +637,7 @@ def submit_view_workflow(matnr: str, vid: str, payload: UpdateViewRequest, db: S
 def advance_view_workflow(db: Session, matnr: str, vid: str):
     """
     Marks current view Done, sequentially unlocks the next step to 'To do',
-    advances SKU status from 'Basic draft' to 'In review', and when all 8 are Done,
+    advances SKU status from 'Basic draft' to 'In review', and when every step is Done,
     sets SKU status to 'Pending approval'.
     """
     cur = db.execute(text("SELECT order_index FROM view_routing WHERE view_id = :vid"), {"vid": vid}).mappings().first()
@@ -670,7 +687,7 @@ def approve_view_workflow(matnr: str, vid: str, payload: WorkflowActionRequest, 
             pass
 
     next_view, all_done, new_sku_status = advance_view_workflow(db, matnr, vid)
-    next_msg = f" Next step '{next_view['view_name']}' is now eligible." if next_view else (" All 8 steps complete! Ready for final Governance release." if all_done else "")
+    next_msg = f" Next step '{next_view['view_name']}' is now eligible." if next_view else (" All steps complete! Ready for final Governance release." if all_done else "")
 
     db.execute(text("""
         INSERT INTO sku_history (matnr, action, view_id, performed_by, notes)
@@ -738,7 +755,7 @@ def complete_view(matnr: str, vid: str, db: Session = Depends(get_db)):
         raise HTTPException(400, detail={"errors": errors})
         
     next_view, all_done, new_sku_status = advance_view_workflow(db, matnr, vid)
-    next_msg = f" Next step '{next_view['view_name']}' is now eligible." if next_view else (" All 8 steps complete! Ready for final Governance release." if all_done else "")
+    next_msg = f" Next step '{next_view['view_name']}' is now eligible." if next_view else (" All steps complete! Ready for final Governance release." if all_done else "")
 
     # Log History
     db.execute(text("""
@@ -964,6 +981,7 @@ def export_sap_load_file(db: Session = Depends(get_db)):
     WHERE s.status = 'Approved'
     ORDER BY s.matnr
     """
+    material_extras.ensure_schema(db)
     rows = db.execute(text(query)).mappings().all()
     
     output = io.StringIO()
@@ -994,6 +1012,7 @@ def export_sap_load_file(db: Session = Depends(get_db)):
             ("MARC", "STEUC", "HSN code", r["steuc"] or ""),
         ]
         
+        mappings += material_extras.sap_rows(db, matnr, r["meins"] or "EA")
         for table, field, label, val in mappings:
             writer.writerow([matnr, "", kind_label, table, field, label, val])
             

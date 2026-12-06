@@ -32,6 +32,7 @@ import AdminFieldMasking from './AdminFieldMasking';
 import CustomerMaster from './CustomerMaster';
 import MaterialModule from './MaterialModule';
 import BillOfMaterials from './BillOfMaterials';
+import TransportMaster from './TransportMaster';
 import './admin-launcher.css';
 import PageHeader from '../common/PageHeader';
 
@@ -79,15 +80,21 @@ const MENU = {
   },
   customers: {
     name: 'Customer', eyebrow: '02', icon: 'fa-id-card', color: 'primary',
-    desc: 'Customer Master Requests (CMR) — SAP BP Roles FLCU00 & FLCU01 with 6-step validation, GST extraction & approval.',
+    desc: 'Customer Master Requests (CMR) — SAP BP Roles FLCU00 & FLCU01 with document verification, qualification and approval.',
     ownChrome: true,
     real: (onBack) => <CustomerMaster onBack={onBack} />,
   },
   materials: {
     name: 'Materials ', eyebrow: '03', icon: 'fa-box', color: 'primary',
-    desc: 'Materials, descriptions, UoM, HSN codes, plant views and 8-department SKU governance.',
+    desc: 'Materials, descriptions, UoM, HSN codes, hierarchies, packing and step-by-step team approval.',
     ownChrome: true,
     real: (onBack) => <MaterialModule onBack={onBack} />,
+  },
+  transport: {
+    name: 'Transport', eyebrow: '04', icon: 'fa-truck', color: 'success',
+    desc: 'Transporters and their portal logins, freight rate approval, PIN codes and sales areas.',
+    ownChrome: true,
+    real: (onBack) => <TransportMaster onBack={onBack} />,
   },
   bom: {
     name: 'Bill of Materials', eyebrow: '04', icon: 'fa-cube', color: 'primary',
@@ -184,6 +191,7 @@ const NAV = [
   ['vendors', 'Vendors'],
   ['customers', 'Customer Master'],
   ['materials', 'Material List'],
+  ['transport', 'Transport'],
   ['bom', 'Bill of Materials'],
   ['settings', 'System Settings'],
 ];

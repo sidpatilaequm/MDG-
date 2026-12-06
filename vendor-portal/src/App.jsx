@@ -6,7 +6,9 @@ import LoginForm from './components/auth/LoginForm';
 import SignupForm from './components/auth/SignupForm';
 import SsoCallback from './components/auth/SsoCallback';
 import Alert from './components/common/Alert';
+import axios from 'axios';
 import DashboardLayout from './components/dashboard/DashboardLayout';
+import TransporterPortal from './components/dashboard/TransporterPortal';
 import AdminDashboardLayout from './components/dashboard/AdminDashboardLayout';
 import SupplierRegistrationPage from './components/supplier/SupplierRegistrationPage';
 import { initGlobalKeyboardNavigation } from './utils/keyboardNavigation';
@@ -64,6 +66,19 @@ const RouteGuards = ({ children, allowedRole }) => {
   }
 
   return children;
+};
+
+// Transporters use a vendor login but have their own screen. Everyone else gets the vendor dashboard,
+// also when the check itself fails.
+const VendorHome = () => {
+  const [me, setMe] = useState(undefined);
+  useEffect(() => {
+    let live = true;
+    axios.get('/api/transport/me').then((r) => live && setMe(r.data.transporter)).catch(() => live && setMe(null));
+    return () => { live = false; };
+  }, []);
+  if (me === undefined) return <div className="text-center text-muted py-5">Loading…</div>;
+  return me ? <TransporterPortal me={me} /> : <DashboardLayout />;
 };
 
 // Handles redirecting logged in users away from login pages
@@ -191,7 +206,7 @@ const AppRoutes = () => {
           path="/vendor/dashboard" 
           element={
             <RouteGuards allowedRole="vendor">
-              <DashboardLayout />
+              <VendorHome />
             </RouteGuards>
           } 
         />
