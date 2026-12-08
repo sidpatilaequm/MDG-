@@ -11,7 +11,7 @@ from database import get_db
 from schemas import RequestCreate, RequestOut, ManualMessageCreate
 from auth_utils import decode_approval_token, get_current_user
 import models
-from routers.approvals import _fire_stage_notification, _fire_approval_webhook, _run_async
+from routers.approvals import _fire_stage_notification, _fire_approval_webhook, _run_async, refuse_customer_application
 from services.notification import notification_service
 from services.email_templates import send_triggered_email
 from workflow_snapshot import get_stage_config, member_ids as snapshot_member_ids, next_sequential_member
@@ -441,6 +441,7 @@ def cancel_request(
         raise HTTPException(404, "Request not found")
     if req.submitter_id != current_user.id and not models.is_admin_role(current_user.role):
         raise HTTPException(403, "Access denied")
+    refuse_customer_application(req)
     if req.status not in (models.RequestStatus.pending,):
         raise HTTPException(400, f"Cannot cancel a request with status '{req.status.value}'")
     req.status = models.RequestStatus.cancelled
@@ -472,6 +473,7 @@ def _process_action_token(token: str, db: Session):
     if not req:
         raise HTTPException(404, "Request not found")
 
+    refuse_customer_application(req)
     if req.status != models.RequestStatus.pending:
         raise HTTPException(400, f"Request is already {req.status.value}")
 
@@ -595,6 +597,7 @@ def take_action_by_user(
     if not req:
         raise HTTPException(404, "Request not found")
 
+    refuse_customer_application(req)
     if req.status != models.RequestStatus.pending:
         raise HTTPException(400, f"Request is already {req.status.value}")
 

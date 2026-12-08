@@ -443,6 +443,22 @@ def _carry_forward_earlier_approvals(db: Session, req: models.WorkflowRequest, r
         db.flush()
 
 
+def refuse_customer_application(req: models.WorkflowRequest) -> None:
+    """These need the customer record completed and a checked login, so only Customer Master can decide them."""
+    if req.request_type == "customer_application":
+        raise HTTPException(400, "Open this application in Customer Master to approve or reject it.")
+
+
+async def send_customer_email(mail_key: str, to: str, variables: dict) -> None:
+    """Runs on its own thread, so it opens its own database session."""
+    from database import SessionLocal
+    session = SessionLocal()
+    try:
+        await send_triggered_email(session, mail_key, to, variables)
+    finally:
+        session.close()
+
+
 def _fire_stage_notification(db, req, request_stage, stage_cfg):
     """Send email/Slack to all approvers for a newly started stage.
 
@@ -521,6 +537,14 @@ def _fire_stage_notification(db, req, request_stage, stage_cfg):
     if instructions:
         instructions = render_template(instructions, resolve_template_variables(req, workflow))
 
+    if req.request_type == "customer_application":
+        # Decided in Customer Master with a login, so no approve/reject links in this email.
+        meta = req.request_metadata or {}
+        for email, _, _, note in recipients:
+            _run_async(send_customer_email("CUST.2", email, {
+                "request_no": meta.get("request_no"), "customer": meta.get("customer"), "stage": stage_cfg.get("name"), "note": note or ""}))
+        return
+
     if channel in (models.NotificationChannel.email, models.NotificationChannel.both):
         for email, user_id, is_optional, note in recipients:
             approve_token = create_approval_token(req.id, request_stage.stage_order, "approved", user_id)
@@ -562,7 +586,8 @@ def _fire_completion_notification(db, req):
     # alongside the real one. Vendor Change Request's own decision email
     # (VCR.2) is fired by backend_java's VendorChangeRequestService once the
     # change has actually been applied or discarded, for the same reason.
-    if getattr(workflow, "email_process_key", None) in ("vendor_onboarding", "vendor_change_request"):
+    # Customer applications: routers/customer_apply.py writes to the customer itself.
+    if getattr(workflow, "email_process_key", None) in ("vendor_onboarding", "vendor_change_request", "customer_onboarding"):
         return
 
     # Collect all comments from approval actions
@@ -725,6 +750,15 @@ def take_action(
     req = db.query(models.WorkflowRequest).filter(models.WorkflowRequest.id == payload.request_id).first()
     if not req:
         raise HTTPException(404, "Request not found")
+    refuse_customer_application(req)
+    action = record_action(db, req, current_user, payload)
+    db.commit()
+    db.refresh(action)
+    return action
+
+
+def record_action(db: Session, req: models.WorkflowRequest, current_user: models.User, payload: ApprovalActionCreate) -> models.ApprovalAction:
+    """Checks that this user may act on the current stage, records the decision and moves the request on. The caller commits."""
     if req.status != models.RequestStatus.pending:
         raise HTTPException(400, f"Request is already {req.status.value}")
 
@@ -910,8 +944,6 @@ def take_action(
     ))
 
     _check_stage_completion(db, active_stage, req)
-    db.commit()
-    db.refresh(action)
     return action
 
 

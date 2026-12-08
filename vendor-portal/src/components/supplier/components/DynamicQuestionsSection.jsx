@@ -7,7 +7,7 @@ import { isDynamicQuestionVisible } from '../lib/validation';
 // like the rest of this form. Structurally mirrors dynamic_questions/frontend/src/pages/
 // FillForm.jsx's branches, styled with this page's own supplier-form.css classes instead of Form
 // Studio's CSS.
-const DynamicQuestionsSection = ({ state, readiness, setDynamicAnswer, uploadDynamicQuestionFile }) => {
+const DynamicQuestionsSection = ({ state, readiness, setDynamicAnswer, uploadDynamicQuestionFile, errors = {} }) => {
   const { questionnaire, dynamicAnswers } = state;
 
   if (!questionnaire?.sections?.length) return null;
@@ -246,7 +246,7 @@ const DynamicQuestionsSection = ({ state, readiness, setDynamicAnswer, uploadDyn
                   </div>
                 )}
 
-                <div className="emsg" />
+                <div className={`emsg ${errors[q.questionId] ? 'on' : ''}`}>{errors[q.questionId]}</div>
               </div>
             );
           })}

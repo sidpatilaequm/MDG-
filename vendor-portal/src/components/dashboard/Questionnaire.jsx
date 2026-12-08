@@ -14,6 +14,7 @@ import PageHeader from '../common/PageHeader';
 // neither — same underlying /activate endpoint, just called with a different key.
 const ACTIVE_KEY = 'become_a_supplier';
 const FOREIGN_ACTIVE_KEY = 'become_a_supplier_foreign';
+const CUSTOMER_ACTIVE_KEY = 'become_a_customer';
 
 const Questionnaire = ({ onBack }) => {
   const [processes, setProcesses] = useState([]);
@@ -126,7 +127,7 @@ const Questionnaire = ({ onBack }) => {
           <PageHeader
             onBack={onBack}
             title="Questionnaires"
-            subtitle={'Whichever questionnaire is marked "Active" shows up as a section on the Become-a-Supplier page.'}
+            subtitle={'Whichever questionnaire is marked "Active" is the one applicants see: India and Foreign on the Become a Supplier page, Customer on the Become a Customer page.'}
             actions={<button className="btn btn--primary" onClick={() => setCreatingName('')}>+ New questionnaire</button>}
           />
 
@@ -196,6 +197,18 @@ const Questionnaire = ({ onBack }) => {
                             title={p.status !== 'published' ? 'Publish it first' : 'Make this the live questionnaire for applicants outside India'}
                           >
                             Set active — Foreign
+                          </button>
+                        )}
+                        {p.external_key === CUSTOMER_ACTIVE_KEY ? (
+                          <span className="chip chip--published">Active — Customer</span>
+                        ) : (
+                          <button
+                            className="btn btn--tiny"
+                            disabled={p.status !== 'published'}
+                            onClick={() => setActive(p.id, CUSTOMER_ACTIVE_KEY)}
+                            title={p.status !== 'published' ? 'Publish it first' : 'Make this the live questionnaire on the Become a Customer page'}
+                          >
+                            Set active — Customer
                           </button>
                         )}
                       </td>

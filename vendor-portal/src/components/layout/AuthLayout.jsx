@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import AuthSidebar from './AuthSidebar';
 import './Auth.css';
 
@@ -11,6 +12,12 @@ const AuthLayout = ({ children, screen, onToggleScreen, onLogout }) => {
       {/* Right panel: Sign in & Auth area */}
       <main className="auth-panel">
         <div className="auth-panel-top-nav">
+          {screen === 'login' && (
+            <Link to="/become-a-customer" className="btn-become-supplier">
+              <i className="fas fa-handshake" style={{ color: 'var(--teal)' }}></i>
+              <span>Become a Customer</span>
+            </Link>
+          )}
           {screen === 'signup' && onToggleScreen && (
             <button
               type="button"

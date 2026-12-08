@@ -23,6 +23,7 @@ const PROCESS_LABELS = {
   vendor_onboarding: 'Vendor Onboarding',
   vendor_change_request: 'Vendor Change Requests',
   purchase_requisition: 'Purchase Requisitions',
+  customer_onboarding: 'Customer Onboarding',
 };
 
 const AdminEmailTemplates = () => {

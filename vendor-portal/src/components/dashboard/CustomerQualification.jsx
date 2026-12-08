@@ -10,7 +10,14 @@ const OUTCOME_COLOR = { Qualified: 'success', 'Qualified with conditions': 'prim
  * cover, the document checklist and the scorecard. Only changed answers are sent, so sales and
  * finance can fill in their parts of the same request at the same time.
  */
-export default function CustomerQualification({ request, def, editable, uploadingDoc, onUpload, onDeleteDoc, onSaved, onStatus }) {
+export default function CustomerQualification({ request, def: fullDef, editable, uploadingDoc, onUpload, onDeleteDoc, onSaved, onStatus }) {
+  const applied = !!request.application; // the customer answered the questions about their own business themselves
+  const def = applied ? {
+    ...fullDef,
+    sections: fullDef.sections
+      .map((s) => ({ ...s, groups: s.groups.map((g) => ({ ...g, questions: g.questions.filter((x) => fullDef.internal.includes(x.id)) })).filter((g) => g.questions.length) }))
+      .filter((s) => s.groups.length),
+  } : fullDef;
   const [q, setQ] = useState(request.qualification);
   const [open, setOpen] = useState('H');
   const [error, setError] = useState('');
@@ -118,12 +125,12 @@ export default function CustomerQualification({ request, def, editable, uploadin
   return (
     <div>
       <h5 className="fw-bold mb-1 text-dark">NDA and contract</h5>
-      <p className="text-muted small mb-3">Both must be uploaded before the request can be submitted.</p>
+      <p className="text-muted small mb-3">{applied ? 'Uploaded by the customer.' : 'Both must be uploaded before the request can be submitted.'}</p>
       {def.documents.filter((d) => d.mandatory).map(docRow)}
 
-      <h5 className="fw-bold mb-1 text-dark mt-4">Qualification questionnaire</h5>
+      <h5 className="fw-bold mb-1 text-dark mt-4">{applied ? 'Our assessment' : 'Qualification questionnaire'}</h5>
       <p className="text-muted small mb-3">
-        Only what the other steps don&apos;t already ask. Optional, and it can still be filled in while the request is under review. {q.answered} of {q.questions} answered.
+        {applied ? 'For us only; the customer does not see this. Optional.' : "Only what the other steps don't already ask. Optional, and it can still be filled in while the request is under review."} {q.answered} of {q.questions} answered.
       </p>
       {error && <div className="alert alert-danger py-2 small">{error}</div>}
 

@@ -89,6 +89,8 @@ if os.environ.get("SENTRY_DSN"):
 
 app = FastAPI(title="BudgetControl API", version="1.2.0")
 
+from portal_guard import PortalGuard  # noqa: E402
+app.add_middleware(PortalGuard)  # every call from the internet needs a portal login
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -141,6 +143,7 @@ import routers.vendor_asns as vendor_asns
 import routers.vendor_stock_import_report as vendor_stock_import_report
 import routers.sku_studio as sku_studio
 import routers.customer_master as customer_master
+import routers.customer_apply as customer_apply
 import routers.bom as bom
 import routers.material_extras as material_extras
 import routers.transport as transport
@@ -161,6 +164,8 @@ app.include_router(vendor_asns.router)
 app.include_router(vendor_stock_import_report.router)
 app.include_router(sku_studio.router)
 app.include_router(customer_master.router)
+app.include_router(customer_apply.public)
+app.include_router(customer_apply.staff)
 app.include_router(bom.router)
 app.include_router(material_extras.router)
 app.include_router(transport.router)

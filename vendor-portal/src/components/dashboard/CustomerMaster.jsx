@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import FormField from '../common/FormField';
 import CustomerQualification from './CustomerQualification';
+import { ApplicationBanner, ApplicationDecision, CustomerAnswers } from './CustomerApplication';
 import { downloadFile, openFile } from '../../utils/portalApi';
 
 // Step 1 documents: what we read from each, and friendly names for the fields they fill in.
@@ -717,8 +718,10 @@ export default function CustomerMaster({ onBack }) {
                 >
                   <option value="ALL">All Statuses</option>
                   <option value="DRAFT">Draft</option>
+                  <option value="REVIEW">Online applications to review</option>
                   <option value="SUBMITTED">Submitted</option>
                   <option value="APPROVED">Approved</option>
+                  <option value="REJECTED">Rejected</option>
                   <option value="CREATED_IN_SAP">Created in SAP</option>
                 </select>
                 <button type="submit" className="btn btn-outline-secondary px-3">
@@ -835,10 +838,11 @@ export default function CustomerMaster({ onBack }) {
                         <td>
                           <span className={`badge rounded-pill px-2 py-1 fw-semibold ${
                             isDraft ? 'bg-light text-dark border' :
+                            r.status === 'REVIEW' ? 'bg-warning bg-opacity-25 text-dark border border-warning' :
                             isSubmitted ? 'bg-info bg-opacity-10 text-info border border-info' :
                             isApproved ? 'bg-success bg-opacity-10 text-success border border-success' : 'bg-secondary'
                           }`}>
-                            {r.status === 'CREATED_IN_SAP' ? `SAP: ${r.sap_bp_number || 'Live'}` : r.status}
+                            {r.status === 'CREATED_IN_SAP' ? `SAP: ${r.sap_bp_number || 'Live'}` : r.status === 'REVIEW' ? 'TO REVIEW' : r.status}
                           </span>
                         </td>
                         <td className="text-muted small">
@@ -886,7 +890,9 @@ export default function CustomerMaster({ onBack }) {
     );
   }
 
-  const isEditable = currentReq.status === 'DRAFT' || currentReq.status === 'REJECTED';
+  const application = currentReq.application; // set when the customer applied online
+  // An online application can be changed until it is decided; after that the customer has been told.
+  const isEditable = application ? currentReq.status === 'REVIEW' : ['DRAFT', 'REJECTED'].includes(currentReq.status);
 
   return (
     <div className="container-fluid py-3 px-4 bg-light min-vh-100">
@@ -908,7 +914,7 @@ export default function CustomerMaster({ onBack }) {
               {currentReq.name1 ? currentReq.name1 : 'New customer request'}
             </h3>
             <span className="badge bg-secondary bg-opacity-25 text-dark border">
-              {currentReq.request_no} · {currentReq.status}
+              {currentReq.request_no} · {currentReq.status === 'REVIEW' ? 'TO REVIEW' : currentReq.status}
             </span>
           </div>
         </div>
@@ -936,6 +942,8 @@ export default function CustomerMaster({ onBack }) {
           </span>
         </div>
       </div>
+
+      {application && <ApplicationBanner request={currentReq} onOpen={openRequest} />}
 
       {/* 6-Step Horizontal Tabs (Screenshot 4) */}
       <div className="card border-0 shadow-sm rounded-3 mb-4">
@@ -973,11 +981,11 @@ export default function CustomerMaster({ onBack }) {
             {/* ---------------- TAB 0: DOCUMENTS, THEN QUALIFICATION (step 1) ---------------- */}
             {activeTab === '0' && (
               <div>
-                <h5 className="fw-bold mb-1 text-dark">Start with the documents</h5>
+                <h5 className="fw-bold mb-1 text-dark">{application ? "The customer's documents" : 'Start with the documents'}</h5>
                 <p className="text-muted small mb-3">
-                  Upload the GST certificate, PAN card and a cancelled cheque, plus the Certificate of Incorporation and
+                  {application ? 'Uploaded by the customer. Each one was read automatically, checked against the official records (Microvista) and filled into the other tabs.' : <>Upload the GST certificate, PAN card and a cancelled cheque, plus the Certificate of Incorporation and
                   Udyam certificate where they apply. Each one is read automatically and verified against the official
-                  records (Microvista), and the details are filled into the other tabs for you.
+                  records (Microvista), and the details are filled into the other tabs for you.</>}
                 </p>
                 <div className="row g-3">
                   {STEP1_DOCS.map(dt => {
@@ -1086,6 +1094,7 @@ export default function CustomerMaster({ onBack }) {
                     <FormField label="Credit limit" disabled={!isEditable || !!uploadingDoc} value={currentReq.company_code_data?.credit_limit} onChange={(v) => handleFieldChange('company_code', 'credit_limit', v)} maxLength={16} inputMode="decimal" hint="Amount, digits only" />
                   </div>
                 </div>
+                {application && <div className="border-top mt-4 pt-4"><CustomerAnswers key={currentReq.id} request={currentReq} /></div>}
                 {/* Qualification: NDA and contract, questionnaire, scorecard */}
                 {meta?.qualification && currentReq.qualification && (
                   <div className="border-top mt-4 pt-4">
@@ -1093,7 +1102,7 @@ export default function CustomerMaster({ onBack }) {
                       key={currentReq.id}
                       request={currentReq}
                       def={meta.qualification}
-                      editable={['DRAFT', 'REJECTED', 'SUBMITTED'].includes(currentReq.status)}
+                      editable={isEditable || currentReq.status === 'SUBMITTED'}
                       uploadingDoc={uploadingDoc}
                       onUpload={handleDocUpload}
                       onDeleteDoc={async (docId) => {
@@ -2149,7 +2158,7 @@ export default function CustomerMaster({ onBack }) {
             {activeTab === '6' && (
               <div>
                 <h5 className="fw-bold mb-1 text-dark">Review, Submission & SAP Technical Export</h5>
-                <p className="text-muted small mb-3">Zero-issue verification before submitting to Master Data workflow.</p>
+                <p className="text-muted small mb-3">{application ? 'Everything must be complete before this customer can be approved.' : 'Zero-issue verification before submitting to Master Data workflow.'}</p>
 
                 {/* Validation Summary Box */}
                 {totalIssues > 0 ? (
@@ -2184,9 +2193,17 @@ export default function CustomerMaster({ onBack }) {
                   </div>
                 )}
 
+                {currentReq.status === 'REVIEW' && <ApplicationDecision request={currentReq} issues={totalIssues} beforeSend={flushAutosave} onDecided={() => openRequest(currentReq.id)} />}
+
                 {/* Action Buttons */}
                 <div className="d-flex gap-3 flex-wrap mb-4">
-                  {isEditable && (
+                  {application && currentReq.status === 'APPROVED' && (
+                    <button type="button" className="btn btn-success px-3 py-2 fw-semibold" onClick={() => {
+                      const bp = prompt('SAP BP number of this customer:')?.trim();
+                      if (bp) handleStatusChange('CREATED_IN_SAP', bp);
+                    }}>Enter SAP number</button>
+                  )}
+                  {isEditable && !application && (
                     <button
                       type="button"
                       className="btn text-white px-4 py-2 fw-semibold"

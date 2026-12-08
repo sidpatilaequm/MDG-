@@ -479,7 +479,8 @@ def list_customer_requests(
     db: Session = Depends(get_db)
 ):
     """List customer requests with search and status filters."""
-    sql = "SELECT * FROM customer_requests WHERE 1=1"
+    # APPLYING: a customer is still filling in the public form. Not ours to look at until it is submitted.
+    sql = "SELECT * FROM customer_requests WHERE status <> 'APPLYING'"
     params: Dict[str, Any] = {}
     if status and status.upper() != "ALL":
         sql += " AND status = :status"
@@ -499,6 +500,13 @@ def list_customer_requests(
 @router.post("/requests")
 def create_customer_request(db: Session = Depends(get_db)):
     """Create a new draft Customer Master Request (CMR-YYYY-000001)."""
+    out = new_request(db, "DRAFT", "Master Data Admin")
+    db.commit()
+    return out
+
+
+def new_request(db: Session, status: str, created_by: str) -> Dict[str, Any]:
+    """A request with our usual defaults. The caller commits."""
     current_year = datetime.now().year
     prefix = f"CMR-{current_year}-"
 
@@ -524,11 +532,11 @@ def create_customer_request(db: Session = Depends(get_db)):
             request_no, status, bp_grouping, bp_category, title,
             language, country, region, created_by
         ) VALUES (
-            :req_no, 'DRAFT', 'DOM_CUST', '2', 'Company',
-            'EN', 'IN', '29', 'Master Data Admin'
+            :req_no, :status, 'DOM_CUST', '2', 'Company',
+            'EN', 'IN', '29', :by
         )
     """)
-    res = db.execute(insert_sql, {"req_no": req_no})
+    res = db.execute(insert_sql, {"req_no": req_no, "status": status, "by": created_by})
     req_id = res.lastrowid
 
     # Create default child company code row
@@ -558,11 +566,28 @@ def create_customer_request(db: Session = Depends(get_db)):
     # Audit log
     db.execute(text("""
         INSERT INTO customer_request_audit (request_id, action, detail, actor)
-        VALUES (:req_id, 'CREATED', :detail, 'Master Data Admin')
-    """), {"req_id": req_id, "detail": json.dumps({"request_no": req_no})})
+        VALUES (:req_id, 'CREATED', :detail, :by)
+    """), {"req_id": req_id, "detail": json.dumps({"request_no": req_no}), "by": created_by})
+    return {"id": req_id, "request_no": req_no, "status": status}
 
-    db.commit()
-    return {"id": req_id, "request_no": req_no, "status": "DRAFT"}
+
+def application_of(db: Session, id: int) -> Optional[Dict[str, Any]]:
+    """The online application behind a request, or None when our own staff created it."""
+    qualification.ensure_schema(db)
+    row = db.execute(text("SELECT request_id, submitted_at, answers, workflow_request_id, decided_at, decided_by, reason "
+                          "FROM customer_applications WHERE request_id = :id"), {"id": id}).mappings().first()
+    return dict(row) if row else None
+
+
+def _require_editable(db: Session, id: int, extra: tuple = ()) -> str:
+    """DRAFT and REJECTED can be edited. An online application only while it is under review: once decided, the customer has been told."""
+    status = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).scalar()
+    if status is None:
+        raise HTTPException(status_code=404, detail="Customer request not found")
+    allowed = ("REVIEW",) if application_of(db, id) else ("DRAFT", "REJECTED") + extra
+    if status not in allowed:
+        raise HTTPException(status_code=400, detail=f"Cannot edit request in {status} status")
+    return status
 
 
 @router.get("/requests/{id}")
@@ -609,6 +634,16 @@ def get_customer_request(id: int, db: Session = Depends(get_db)):
     issues = validate_request_data(req_data, req_data["documents"])
     req_data["validation_issues"] = issues
 
+    app = application_of(db, id)
+    if app:
+        app["answers"] = json.loads(app["answers"]) if isinstance(app["answers"], (str, bytes)) else app["answers"]
+        # Same GSTIN or PAN on another request: most likely already a customer of ours.
+        app["duplicates"] = [dict(r) for r in db.execute(text(
+            "SELECT id, request_no, name1, status FROM customer_requests WHERE id <> :id AND status <> 'APPLYING' "
+            "AND ((:g <> '' AND gstin = :g) OR (:p <> '' AND pan = :p)) ORDER BY id DESC LIMIT 10"),
+            {"id": id, "g": req_data.get("gstin") or "", "p": req_data.get("pan") or ""}).mappings()]
+    req_data["application"] = app
+
     # Compute issue counts per tab
     req_data["qualification"] = qualification.load(db, id)
     tab_counts = {"0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 0, "7": 0}
@@ -636,12 +671,7 @@ def autosave_customer_request(
 ):
     """Autosave endpoint (debounced 700ms in frontend). Only editable if status is DRAFT or REJECTED."""
     ensure_extra_columns(db)
-    req_row = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).first()
-    if not req_row:
-        raise HTTPException(status_code=404, detail="Customer request not found")
-    status = req_row[0]
-    if status not in ("DRAFT", "REJECTED"):
-        raise HTTPException(status_code=400, detail=f"Cannot edit request in {status} status")
+    _require_editable(db, id)
 
     # Update general fields
     if payload.general:
@@ -732,17 +762,20 @@ def autosave_customer_request(
 @router.put("/requests/{id}/qualification")
 def save_qualification(id: int, patch: Dict[str, Any], db: Session = Depends(get_db), user: PortalUser = Depends(require_staff)):
     """Saves the changed answers and scores. Stays open while the request is under review, so finance can add its part."""
-    status = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).scalar()
-    if status is None:
-        raise HTTPException(status_code=404, detail="Customer request not found")
-    if status not in ("DRAFT", "REJECTED", "SUBMITTED"):
-        raise HTTPException(status_code=400, detail="This request is already approved, so the questionnaire can no longer be changed.")
+    _require_editable(db, id, extra=("SUBMITTED",))
     return qualification.save(db, id, patch, user.email)
 
 
 class BatchDeleteRequestsPayload(BaseModel):
     ids: List[int]
     force: bool = False
+
+
+def _close_approval(db: Session, id: int) -> None:
+    """A deleted online application must not stay behind as something to approve."""
+    app = application_of(db, id)
+    if app and app["workflow_request_id"]:
+        db.execute(text("UPDATE workflow_requests SET status = 'cancelled', resolved_at = NOW() WHERE id = :w AND status = 'pending'"), {"w": app["workflow_request_id"]})
 
 
 @router.delete("/requests/{id}")
@@ -764,6 +797,7 @@ def delete_customer_request(id: int, force: bool = Query(False), db: Session = D
             except Exception:
                 pass
 
+    _close_approval(db, id)
     db.execute(text("DELETE FROM customer_requests WHERE id = :id"), {"id": id})
     db.commit()
     req_num = req_row[1] or str(id)
@@ -790,6 +824,7 @@ def batch_delete_customer_requests(payload: BatchDeleteRequestsPayload, db: Sess
                 except Exception:
                     pass
 
+        _close_approval(db, rid)
         db.execute(text("DELETE FROM customer_requests WHERE id = :id"), {"id": rid})
         deleted_numbers.append(req_row[1] or str(rid))
 
@@ -805,6 +840,8 @@ def batch_delete_customer_requests(payload: BatchDeleteRequestsPayload, db: Sess
 @router.post("/requests/{id}/submit")
 def submit_customer_request(id: int, db: Session = Depends(get_db)):
     """Validate all rules; return 422 with issues if invalid, or set status SUBMITTED."""
+    if application_of(db, id):
+        raise HTTPException(status_code=400, detail="The customer has already submitted this application. Approve or reject it.")
     req_data = get_customer_request(id, db)
     issues = req_data.get("validation_issues") or []
     if issues:
@@ -845,6 +882,10 @@ def update_customer_request_status(
     st = payload.status.upper()
     if st not in valid_statuses:
         raise HTTPException(status_code=400, detail=f"Invalid status: {payload.status}")
+    if application_of(db, id):
+        cur = db.execute(text("SELECT status FROM customer_requests WHERE id = :id"), {"id": id}).scalar()
+        if not (st == "CREATED_IN_SAP" and cur in ("APPROVED", "CREATED_IN_SAP") and payload.sap_bp_number):
+            raise HTTPException(status_code=400, detail="Online applications are approved or rejected by the customer approvers.")
 
     params: Dict[str, Any] = {"id": id, "status": st, "sap_bp": payload.sap_bp_number}
     db.execute(text("""
@@ -1495,7 +1536,7 @@ async def upload_customer_document(
         "id": id,
         "dt": doc_type,
         "fn": file.filename or storage_name,
-        "ct": file.content_type,
+        "ct": "application/pdf" if is_pdf else "image/png" if is_png else "image/jpeg",  # never what the sender claims
         "sz": len(content),
         "sha": sha256,
         "sp": storage_path,
@@ -1517,6 +1558,23 @@ async def upload_customer_document(
         "checks": analysis["checks"] if analysis else None,
         "filled": sorted(analysis["fills"].keys()) if analysis else [],
     }
+
+
+def store_question_file(db: Session, id: int, doc_type: str, content: bytes, filename: str) -> str:
+    """A file given as the answer to a question. Replaces the earlier one; nothing is read from it."""
+    ext = ".pdf" if content.startswith(b"%PDF") else ".png" if content.startswith(b"\x89PNG") else ".jpg" if content.startswith(b"\xff\xd8") else None
+    if not ext:
+        raise HTTPException(status_code=400, detail="Invalid file format (only PDF, PNG, and JPG allowed)")
+    sha = hashlib.sha256(content).hexdigest()
+    path = os.path.join(UPLOAD_BASE, f"req_{id}_{doc_type}_{sha[:10]}{ext}")
+    with open(path, "wb") as f:
+        f.write(content)
+    db.execute(text("DELETE FROM customer_documents WHERE request_id = :id AND doc_type = :dt"), {"id": id, "dt": doc_type})
+    db.execute(text("INSERT INTO customer_documents (request_id, doc_type, file_name, content_type, size_bytes, sha256, storage_path, extract_note, note_kind) "
+                    "VALUES (:id, :dt, :fn, :ct, :sz, :sha, :sp, 'Uploaded.', 'ok')"),
+               {"id": id, "dt": doc_type, "fn": filename, "ct": {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg"}[ext], "sz": len(content), "sha": sha, "sp": path})
+    db.commit()
+    return filename
 
 
 @router.get("/requests/{id}/documents/{doc_id}/file")

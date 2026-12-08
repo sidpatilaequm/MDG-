@@ -2909,7 +2909,13 @@ const AdminWorkflows = ({ subTab = 'wf_dashboard', onNavigate, onBack }) => {
               )}
 
               {/* Approve / Reject Controls */}
-              {selectedRequest.status === 'pending' && access.can('admin-workflows', 'decide') && (
+              {selectedRequest.request_type === 'customer_application' && (
+                <div className="alert alert-info small mt-3 mb-0">
+                  Decided in Customer Master: open {selectedRequest.request_metadata?.request_no || 'the application'} there to check the documents and answers, complete the record, and approve or reject.
+                  {isEmployee && <button type="button" className="btn btn-link btn-sm p-0 ms-2 align-baseline" onClick={() => { setSelectedRequest(null); onNavigate?.('customer'); }}>Open Customer Master</button>}
+                </div>
+              )}
+              {selectedRequest.status === 'pending' && selectedRequest.request_type !== 'customer_application' && access.can('admin-workflows', 'decide') && (
                 myStageAction ? (
                   <div className="border-top pt-3 mt-3">
                     <div className="bg-light p-3 rounded small">

@@ -249,6 +249,7 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
   if (role === 'EMPLOYEE' || role === 'PURCHASE_DEPT' || role === 'SUBMITTER' || role === 'APPROVER') {
     const ALL_CARDS = [
       { title: "Vendor List", desc: "View and manage vendor profiles", icon: "fa-users", colorClass: "success", route: "vendorList" },
+      { title: "Customer Master", desc: "Customer applications and customer requests", icon: "fa-handshake", colorClass: "info", route: "customer" },
       { title: "Material List", desc: "View all materials and their specifications", icon: "fa-box", colorClass: "primary", route: "material" },
       { title: "Indent", desc: "Create and track indents", icon: "fa-clipboard-list", colorClass: "info", route: "indent" },
       { title: "Purchase Requisition", desc: "Track all purchase requisition requests", icon: "fa-file-alt", colorClass: "primary", route: "pr" },
@@ -297,7 +298,7 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
               </div>
             ))
           ) : (
-            ALL_CARDS.filter((card) => (employeeCards.has(card.route) || ((card.route === 'pre-clearance' || card.route === 'import-clearance') && employeeCards.has('asn'))) && access.canSeeTab(card.route)).map((card, idx) => (
+            ALL_CARDS.filter((card) => (card.route === 'customer' || employeeCards.has(card.route) || ((card.route === 'pre-clearance' || card.route === 'import-clearance') && employeeCards.has('asn'))) && access.canSeeTab(card.route)).map((card, idx) => (
               <div key={idx} className="col-12 col-sm-6 col-md-4 col-lg-3">
                 <div className="card h-100 shadow-sm border-0" style={{ borderRadius: '12px' }}>
                   <div className="card-body text-center p-4 d-flex flex-column align-items-center">

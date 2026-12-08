@@ -179,6 +179,12 @@ DOCUMENTS: List[Dict[str, Any]] = [
 ]
 DOC_CODES = {d["code"] for d in DOCUMENTS}
 
+# For a customer who applied online (Become a Customer), only these are left for the approver. The customer
+# answers the rest about their own business in the Form Studio questionnaire.
+INTERNAL = {x["id"] for x in SECTIONS[0]["groups"][0]["questions"]} | set(
+    "B14 B15 B16 B25 B26 B27 B29 B30 B31 B32 B33 C2 C4 C6 C7 D5 D13 D17 D20 D22 D29 D30 D33 D37 D39".split())
+INTERNAL_DOCS = {"visit_report", "reference_notes"}  # documents we write ourselves, never asked of the customer
+
 SCORECARD = [
     ("sales_potential", "Sales", "Business potential and incremental volume", 15),
     ("sales_market", "Sales", "Market coverage, reputation and competitive position", 10),
@@ -207,7 +213,7 @@ KNOCKOUTS = {
 
 
 def definition() -> Dict[str, Any]:
-    return {"sections": SECTIONS, "documents": DOCUMENTS,
+    return {"sections": SECTIONS, "internal": sorted(INTERNAL), "documents": DOCUMENTS,
             "scorecard": [{"id": i, "function": f, "criterion": c, "weight": w} for i, f, c, w in SCORECARD],
             "outcomes": [{"from": m, "name": n, "advice": a} for m, n, a in OUTCOMES],
             "knockouts": [{"id": k, "label": v} for k, v in KNOCKOUTS.items()]}
@@ -237,6 +243,13 @@ def ensure_schema(db: Session) -> None:
         request_id BIGINT PRIMARY KEY, answers JSON NOT NULL, scores JSON NOT NULL, knockouts JSON NOT NULL, doc_checks JSON NOT NULL,
         updated_by VARCHAR(255), updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         FOREIGN KEY (request_id) REFERENCES customer_requests(id) ON DELETE CASCADE)"""))
+    # Requests that came from the public Become a Customer form (routers/customer_apply.py).
+    db.execute(text("""CREATE TABLE IF NOT EXISTS customer_applications (
+        request_id BIGINT PRIMARY KEY, token_hash CHAR(64) NOT NULL UNIQUE, ip VARCHAR(64), uploads INT NOT NULL DEFAULT 0,
+        started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, submitted_at DATETIME, answers JSON, form_response_id INT,
+        workflow_request_id INT, decided_at DATETIME, decided_by VARCHAR(255), reason TEXT,
+        KEY idx_ca_started (started_at),
+        FOREIGN KEY (request_id) REFERENCES customer_requests(id) ON DELETE CASCADE)"""))
     db.commit()
     _SCHEMA_READY = True
 
@@ -248,8 +261,10 @@ def load(db: Session, request_id: int, lock: bool = False) -> Dict[str, Any]:
     ensure_schema(db)
     row = db.execute(text("SELECT * FROM customer_qualification WHERE request_id = :id" + (" FOR UPDATE" if lock else "")), {"id": request_id}).mappings().first()
     data = {p: (json.loads(row[p]) if isinstance(row[p], (str, bytes)) else row[p]) if row else {} for p in PARTS}
-    data["answered"] = sum(1 for k, a in data["answers"].items() if k in QUESTIONS and a.get("v"))
-    data["questions"] = len(QUESTIONS)
+    applied = db.execute(text("SELECT 1 FROM customer_applications WHERE request_id = :id"), {"id": request_id}).first()
+    asked = INTERNAL if applied else set(QUESTIONS)
+    data["answered"] = sum(1 for k, a in data["answers"].items() if k in asked and a.get("v"))
+    data["questions"] = len(asked)
     data["result"] = score(data["scores"], data["knockouts"])
     data["updated_by"] = row["updated_by"] if row else None
     return data

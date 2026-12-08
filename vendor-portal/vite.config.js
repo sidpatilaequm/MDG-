@@ -66,6 +66,10 @@ export default defineConfig({
         target: WORKFLOW_TARGET,
         changeOrigin: true,
       },
+      '/api/customer-apply': {
+        target: WORKFLOW_TARGET,
+        changeOrigin: true,
+      },
       '/api/customer-master': {
         target: WORKFLOW_TARGET,
         changeOrigin: true,

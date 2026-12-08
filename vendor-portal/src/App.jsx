@@ -11,6 +11,7 @@ import DashboardLayout from './components/dashboard/DashboardLayout';
 import TransporterPortal from './components/dashboard/TransporterPortal';
 import AdminDashboardLayout from './components/dashboard/AdminDashboardLayout';
 import SupplierRegistrationPage from './components/supplier/SupplierRegistrationPage';
+import BecomeCustomerPage from './components/customer/BecomeCustomerPage';
 import { initGlobalKeyboardNavigation } from './utils/keyboardNavigation';
 import './App.css';
 
@@ -159,6 +160,7 @@ const AppRoutes = () => {
           path="/become-a-supplier"
           element={<SupplierRegistrationPage />}
         />
+        <Route path="/become-a-customer" element={<BecomeCustomerPage />} />
         {/* MicrosoftSsoController redirects here with ?token=... once Microsoft sign-in
             finishes — unguarded, same reasoning as /login: the visitor isn't authenticated yet
             when they land on it. */}

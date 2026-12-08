@@ -32,6 +32,7 @@ const RULES = [
   ['/api/material-hierarchies', { target: WORKFLOW_TARGET }],
   ['/api/transport', { target: WORKFLOW_TARGET }],
   ['/api/customer-master', { target: WORKFLOW_TARGET }],
+  ['/api/customer-apply', { target: WORKFLOW_TARGET }],
   ['/api/bom', { target: WORKFLOW_TARGET }],
   ['/api/employee/quote-comparison', { target: WORKFLOW_TARGET }],
   ['/api/employee/award-quote', { target: WORKFLOW_TARGET }],

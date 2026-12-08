@@ -2,7 +2,9 @@ import axios from 'axios';
 
 // Screens served by WorkFlow that need the portal login. Their calls were written without an
 // Authorization header, so it's added here, for these paths only.
-const GUARDED = ['/api/customer-master', '/api/skus', '/api/material-hierarchies', '/api/transport'];
+const GUARDED = ['/api/customer-master', '/api/skus', '/api/material-hierarchies', '/api/transport', '/api/workflows', '/api/requests', '/api/stages',
+  '/api/messages', '/api/auth/me', '/api/email-templates', '/api/report-schedules', '/api/budget/', '/api/bom', '/api/materials', '/api/locations',
+  '/api/vendor/', '/api/employee/quote-comparison', '/api/employee/award-quote'];
 
 export const installPortalAuth = () => {
   axios.interceptors.request.use((config) => {

@@ -22,6 +22,7 @@ export const ACCESS_CATALOG = {
         { key: 'types', label: 'Set vendor types' },
       ],
     },
+    { key: 'customer', label: 'Customer Master', desc: 'Customer applications and customer requests', actions: [VIEW] },
     { key: 'material', label: 'Material List', desc: 'Materials and their specifications', actions: [VIEW] },
     {
       key: 'indent', label: 'Indent', desc: 'Create and track indents',
