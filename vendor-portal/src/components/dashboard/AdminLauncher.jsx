@@ -73,7 +73,7 @@ const MENU = {
   },
   customers: {
     name: 'Customer', eyebrow: '02', icon: 'fa-id-card', color: 'primary',
-    desc: 'Customer Master Requests (CMR) — SAP BP Roles FLCU00 & FLCU01 with document verification, qualification and approval.',
+    desc: 'All customers with their data and documents. New applications are approved under Workflow Templates, Requests.',
     ownChrome: true,
     real: (onBack) => <CustomerMaster onBack={onBack} />,
   },

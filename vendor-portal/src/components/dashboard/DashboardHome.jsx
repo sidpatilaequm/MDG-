@@ -210,10 +210,10 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
   if (role === 'EMPLOYEE' || role === 'PURCHASE_DEPT' || role === 'SUBMITTER' || role === 'APPROVER') {
     // This portal is for master data only. A new card also needs its tab in EMPLOYEE_TABS (DashboardLayout.jsx) and access/catalog.js.
     const CARDS = [
-      { title: "Customer Master", desc: "Customer applications and customer requests", icon: "fa-handshake", colorClass: "info", route: "customer" },
+      { title: "Customer Master", desc: "All customers with their data and documents", icon: "fa-handshake", colorClass: "info", route: "customer" },
       { title: "Vendor List", desc: "View and manage vendor profiles", icon: "fa-users", colorClass: "success", route: "vendorList" },
       { title: "Material List", desc: "View all materials and their specifications", icon: "fa-box", colorClass: "primary", route: "material" },
-      { title: "Work Flow Approval", desc: "View and manage pending workflow requests", icon: "fa-check-circle", colorClass: "primary", route: "admin-workflows" },
+      { title: "Work Flow Approval", desc: "Review and approve customer, vendor and material requests", icon: "fa-check-circle", colorClass: "primary", route: "admin-workflows" },
     ];
 
     return (

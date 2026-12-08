@@ -213,7 +213,7 @@ KNOCKOUTS = {
 
 
 def definition() -> Dict[str, Any]:
-    return {"sections": SECTIONS, "internal": sorted(INTERNAL), "documents": DOCUMENTS,
+    return {"sections": SECTIONS, "internal": sorted(INTERNAL), "internal_docs": sorted(INTERNAL_DOCS), "documents": DOCUMENTS,
             "scorecard": [{"id": i, "function": f, "criterion": c, "weight": w} for i, f, c, w in SCORECARD],
             "outcomes": [{"from": m, "name": n, "advice": a} for m, n, a in OUTCOMES],
             "knockouts": [{"id": k, "label": v} for k, v in KNOCKOUTS.items()]}

@@ -9,8 +9,9 @@ const OUTCOME_COLOR = { Qualified: 'success', 'Qualified with conditions': 'prim
  * Second half of the first step, below the documents: NDA and contract, the qualification questions the form doesn't already
  * cover, the document checklist and the scorecard. Only changed answers are sent, so sales and
  * finance can fill in their parts of the same request at the same time.
+ * `part`: only the 'documents' or only the 'assessment' (questions and scorecard); both when left out.
  */
-export default function CustomerQualification({ request, def: fullDef, editable, uploadingDoc, onUpload, onDeleteDoc, onSaved, onStatus }) {
+export default function CustomerQualification({ request, def: fullDef, editable, uploadingDoc, onUpload, onDeleteDoc, onSaved, onStatus, part, flushers }) {
   const applied = !!request.application; // the customer answered the questions about their own business themselves
   const def = applied ? {
     ...fullDef,
@@ -23,6 +24,7 @@ export default function CustomerQualification({ request, def: fullDef, editable,
   const [error, setError] = useState('');
   const pending = useRef({});
   const timer = useRef(null);
+  const saving = useRef(null);
   const url = `/api/customer-master/requests/${request.id}/qualification`;
 
   const flush = () => {
@@ -30,7 +32,7 @@ export default function CustomerQualification({ request, def: fullDef, editable,
     const patch = pending.current;
     if (Object.keys(patch).length === 0) return;
     pending.current = {};
-    axios.put(url, patch)
+    saving.current = axios.put(url, patch)
       .then((res) => {
         setError('');
         // Keep what was typed while the save was on its way.
@@ -55,6 +57,14 @@ export default function CustomerQualification({ request, def: fullDef, editable,
   const flushRef = useRef(flush);
   flushRef.current = flush;
   useEffect(() => () => flushRef.current(), []); // leaving the tab saves what is still waiting
+  useEffect(() => {
+    if (!flushers) return undefined;
+    const all = flushers.current;
+    const key = part || 'all';
+    // For the approve button: saves now, and says whether everything is in.
+    all[key] = async () => { await saving.current; flushRef.current(); await saving.current; return Object.keys(pending.current).length === 0; };
+    return () => { delete all[key]; };
+  }, [flushers, part]);
 
   const change = (part, key, value) => {
     setQ((cur) => ({ ...cur, [part]: { ...cur[part], [key]: value } }));
@@ -124,10 +134,14 @@ export default function CustomerQualification({ request, def: fullDef, editable,
 
   return (
     <div>
+      {part !== 'assessment' && (<>
       <h5 className="fw-bold mb-1 text-dark">NDA and contract</h5>
       <p className="text-muted small mb-3">{applied ? 'Uploaded by the customer.' : 'Both must be uploaded before the request can be submitted.'}</p>
       {def.documents.filter((d) => d.mandatory).map(docRow)}
+      </>)}
+      {part === 'documents' && error && <div className="alert alert-danger py-2 small">{error}</div>}
 
+      {part !== 'documents' && (<>
       <h5 className="fw-bold mb-1 text-dark mt-4">{applied ? 'Our assessment' : 'Qualification questionnaire'}</h5>
       <p className="text-muted small mb-3">
         {applied ? 'For us only; the customer does not see this. Optional.' : "Only what the other steps don't already ask. Optional, and it can still be filled in while the request is under review."} {q.answered} of {q.questions} answered.
@@ -155,13 +169,19 @@ export default function CustomerQualification({ request, def: fullDef, editable,
         )));
       })}
 
-      {panel('docs', 'E. Supporting documents', `${def.documents.filter((d) => !d.mandatory && docs(d.code).length).length}/${def.documents.filter((d) => !d.mandatory).length} uploaded`, (
+      </>)}
+
+      {part === 'documents' ? (<>
+        <h5 className="fw-bold mb-3 text-dark mt-4">Supporting documents</h5>
+        {def.documents.filter((d) => !d.mandatory && (docs(d.code).length || !fullDef.internal_docs.includes(d.code))).map(docRow)}
+      </>) : !part && panel('docs', 'E. Supporting documents', `${def.documents.filter((d) => !d.mandatory && docs(d.code).length).length}/${def.documents.filter((d) => !d.mandatory).length} uploaded`, (
         <>
           <p className="text-muted small">GST, PAN, incorporation, Udyam and cheque are at the top of this step. You can add several files to one item, for example three years of accounts.</p>
           {def.documents.filter((d) => !d.mandatory).map(docRow)}
         </>
       ))}
 
+      {part !== 'documents' && (<>
       {panel('score', 'F. Scorecard', r.outcome || `${r.scored}/${r.criteria} scored`, (
         <>
           <p className="text-muted small">Score each line from 1 (poor) to 5 (excellent).</p>
@@ -208,6 +228,7 @@ export default function CustomerQualification({ request, def: fullDef, editable,
         </div>
         <div className="fs-4 fw-bold">{r.total}<span className="fs-6 fw-normal"> / 100</span></div>
       </div>
+      </>)}
     </div>
   );
 }

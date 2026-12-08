@@ -1,0 +1,15 @@
+/* Review dialog of a customer application (Work Flow Approval) */
+.cust-review { padding: 16px; align-items: stretch; overflow: hidden; }
+.cust-review .cr-dialog { background: #fff; border-radius: 14px; width: 100%; max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2); text-align: left; }
+.cust-review .cr-head { flex-shrink: 0; padding: 16px 24px 10px; border-bottom: 1px solid #dee2e6; }
+.cust-review .cr-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 24px; background: #f8f9fa; }
+.cust-review .cr-foot { flex-shrink: 0; padding: 12px 24px; border-top: 1px solid #dee2e6; max-height: 45vh; overflow-y: auto; }
+.cust-review .rv-hide { display: none !important; }
+.cust-review .rv-sec, .cust-review #rv-answers { scroll-margin-top: 12px; }
+.cust-review .rv-sec + .rv-sec { border-top: 2px solid #dee2e6; margin-top: 28px; padding-top: 28px; }
+.cust-review [data-empty]:not(:disabled) { background-color: #fff8db; border-color: #e5b800; }
+@media (max-width: 700px) {
+  .cust-review { padding: 0; }
+  .cust-review .cr-dialog { border-radius: 0; }
+  .cust-review .cr-head, .cust-review .cr-body, .cust-review .cr-foot { flex-shrink: 0; padding-left: 14px; padding-right: 14px; }
+}

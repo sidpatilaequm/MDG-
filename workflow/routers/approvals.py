@@ -444,9 +444,9 @@ def _carry_forward_earlier_approvals(db: Session, req: models.WorkflowRequest, r
 
 
 def refuse_customer_application(req: models.WorkflowRequest) -> None:
-    """These need the customer record completed and a checked login, so only Customer Master can decide them."""
+    """These need the customer record completed and a checked login, so only the review dialog's own endpoint decides them."""
     if req.request_type == "customer_application":
-        raise HTTPException(400, "Open this application in Customer Master to approve or reject it.")
+        raise HTTPException(400, "Open this application in Work Flow Approval to approve or reject it.")
 
 
 async def send_customer_email(mail_key: str, to: str, variables: dict) -> None:
@@ -538,7 +538,7 @@ def _fire_stage_notification(db, req, request_stage, stage_cfg):
         instructions = render_template(instructions, resolve_template_variables(req, workflow))
 
     if req.request_type == "customer_application":
-        # Decided in Customer Master with a login, so no approve/reject links in this email.
+        # Decided in the portal with a login, so no approve/reject links in this email.
         meta = req.request_metadata or {}
         for email, _, _, note in recipients:
             _run_async(send_customer_email("CUST.2", email, {

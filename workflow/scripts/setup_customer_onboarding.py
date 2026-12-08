@@ -33,7 +33,7 @@ EMAILS = [
          detail_rows=DETAILS, footer_override_reason=FOOTER),
     dict(mail_key="CUST.2", mail_label="Approvers: new customer application", status_strip_text="Waiting for your decision", status_strip_tone="warn",
          subject="Customer application {{request_no}}: {{customer}}", heading="A customer application needs your decision",
-         intro="Open Customer Master, choose {{request_no}}, check the customer's documents and answers, complete the other tabs, and approve or reject.\n\n{{note}}",
+         intro="Sign in, open Work Flow Approval and choose {{request_no}}. Check the customer's documents and answers, fill in what is missing, and approve or reject.\n\n{{note}}",
          detail_rows=DETAILS + [["Step", "{{stage}}"]], cta_label="Open the portal", cta_url="{{portal_url}}/login",
          footer_override_reason="You receive this email because you are an approver for customer applications."),
     dict(mail_key="CUST.3", mail_label="Customer: application approved", status_strip_text="Approved", status_strip_tone="ok",
@@ -183,7 +183,7 @@ def setup_workflow(db, uid):
     db.add(group)
     db.flush()
     db.add(models.ApproverGroupMember(group_id=group.id, user_id=uid, sequential_order=0, is_optional=False))
-    wf = models.Workflow(name="Customer Onboarding", description="Applications from the Become a Customer page. Decided in Customer Master.",
+    wf = models.Workflow(name="Customer Onboarding", description="Applications from the Become a Customer page. Decided in Work Flow Approval.",
                          type=models.WorkflowType.approval, is_active=True, email_process_key=PROCESS_KEY,
                          rejection_behavior=models.RejectionBehavior.stop, notification_channel=models.NotificationChannel.email)
     db.add(wf)

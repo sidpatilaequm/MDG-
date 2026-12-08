@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import FormField from '../common/FormField';
+import './customer-review.css';
 import CustomerQualification from './CustomerQualification';
 import { ApplicationBanner, ApplicationDecision, CustomerAnswers } from './CustomerApplication';
 import { downloadFile, openFile } from '../../utils/portalApi';
@@ -30,10 +31,12 @@ const FIELD_LABELS = {
 };
 
 // The steps in the order they're shown. Ids are fixed (validation messages point at them); the number is the position here.
-const STEPS = [['0', 'Documents & qualification'], ['1', 'General data'], ['2', 'Tax & GST'], ['3', 'Finance (company code)'], ['4', 'Sales area'], ['5', 'Bank & documents'], ['6', 'Review & export']];
+const STEPS = [['0', 'Documents & qualification'], ['1', 'General data'], ['2', 'Tax & GST'], ['3', 'Finance (company code)'], ['4', 'Sales area'], ['5', 'Bank'], ['6', 'SAP export']];
 // Messages about the qualification part still come with their own id, 7; it is shown inside the first step.
 const tabOf = (id) => (String(id) === '7' ? '0' : String(id));
-const stepNo = (id) => STEPS.findIndex((x) => x[0] === tabOf(id)) + 1;
+// The sections of the review dialog, top to bottom: element id, name, validation ids counted on its button.
+const REVIEW_SECTIONS = [['rv-0', 'Documents', ['0', '7']], ['rv-answers', 'Questionnaire answers', []], ['rv-1', 'General data', ['1']], ['rv-2', 'Tax & GST', ['2']],
+  ['rv-3', 'Finance', ['3']], ['rv-4', 'Sales area', ['4']], ['rv-5', 'Bank', ['5']], ['rv-assessment', 'Our assessment', []]];
 
 // Indian GST State Codes
 const GST_STATES = {
@@ -59,16 +62,26 @@ function computeGstCheckDigit(gstin14) {
     const char = gstin14[i].toUpperCase();
     const codePoint = MOD36_CHARS.indexOf(char);
     if (codePoint === -1) return null;
-    factor = factor === 1 ? 2 : 1;
     const prod = codePoint * factor;
+    factor = factor === 1 ? 2 : 1; // weights alternate 1, 2, 1, 2... starting with 1, as on the server
     sum += Math.floor(prod / 36) + (prod % 36);
   }
   const checkCode = (36 - (sum % 36)) % 36;
   return MOD36_CHARS[checkCode];
 }
 
-export default function CustomerMaster({ onBack }) {
-  const [view, setView] = useState('list'); // 'list' | 'detail'
+/**
+ * Two uses. Customer Master: the table of customers, and one customer's data to look at.
+ * With `reviewId`: the dialog in Work Flow Approval, where an approver checks an online application, fills in
+ * what is missing and decides. That dialog is the only place where customer data is edited and approved.
+ */
+export default function CustomerMaster({ onBack, reviewId, canDecide = false, onClose, onDecided }) {
+  const review = !!reviewId;
+  const [view, setView] = useState(review ? 'detail' : 'list'); // 'list' | 'detail'
+  const [loadError, setLoadError] = useState('');
+  const [emptyCount, setEmptyCount] = useState(0);
+  const reviewBody = useRef(null);
+  const qualFlush = useRef({}); // the questionnaire parts save on their own; these save what is still waiting
   const [requests, setRequests] = useState([]);
   const [loadingList, setLoadingList] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,7 +100,6 @@ export default function CustomerMaster({ onBack }) {
   const [autosaveStatus, setAutosaveStatus] = useState('All changes saved');
   const [gstHighlightFields, setGstHighlightFields] = useState([]);
   const [uploadingDoc, setUploadingDoc] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
   const [meta, setMeta] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
 
@@ -130,6 +142,11 @@ export default function CustomerMaster({ onBack }) {
   };
 
   useEffect(() => {
+    if (review) openRequest(reviewId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewId]);
+
+  useEffect(() => {
     if (view === 'list') {
       loadRequests();
     }
@@ -154,24 +171,9 @@ export default function CustomerMaster({ onBack }) {
       })
       .catch(err => {
         console.error("Failed to load request:", err);
+        setLoadError(err.response?.status === 404 ? 'This application no longer exists.' : 'The application could not be loaded. Please try again.');
         setAutosaveStatus('Error loading request');
       });
-  };
-
-  // Create New Request
-  const handleCreateNew = () => {
-    setLoadingList(true);
-    axios.post('/api/customer-master/requests')
-      .then(res => {
-        if (res.data?.id) {
-          openRequest(res.data.id);
-        }
-      })
-      .catch(err => {
-        console.error("Failed to create request:", err);
-        alert("Failed to create new customer request.");
-      })
-      .finally(() => setLoadingList(false));
   };
 
   // Delete single request
@@ -425,6 +427,18 @@ export default function CustomerMaster({ onBack }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentReq?.id]);
 
+  // In the review dialog, fields without a value are marked, so the approver sees what is left to fill in.
+  useEffect(() => {
+    if (!review || !reviewBody.current) return;
+    let n = 0;
+    reviewBody.current.querySelectorAll('.rv-fill input:not([type=checkbox]):not([type=file]):not([readonly]), .rv-fill select:not([data-helper]), .rv-fill textarea').forEach((el) => {
+      const empty = !String(el.value || '').trim();
+      el.toggleAttribute('data-empty', empty);
+      if (empty) n += 1;
+    });
+    if (n !== emptyCount) setEmptyCount(n);
+  });
+
   // Document Upload
   const handleDocUpload = async (docType, file) => {
     if (!file || !currentReq) return;
@@ -461,24 +475,7 @@ export default function CustomerMaster({ onBack }) {
       .finally(() => setUploadingDoc(null));
   };
 
-  // Submit Request
-  const handleSubmit = () => {
-    if (!currentReq) return;
-    setSubmitting(true);
-    axios.post(`/api/customer-master/requests/${currentReq.id}/submit`)
-      .then(() => {
-        alert("Request successfully submitted for Master Data review!");
-        openRequest(currentReq.id);
-      })
-      .catch(err => {
-        const issues = err.response?.data?.detail?.issues || [];
-        const msg = err.response?.data?.detail?.message || "Validation failed.";
-        alert(`${msg}\n` + issues.map(i => `• [Step ${stepNo(i.tab)}] ${i.message}`).join('\n'));
-      })
-      .finally(() => setSubmitting(false));
-  };
-
-  // Status Change (Approver / Admin)
+  // Recording the SAP number of an approved customer
   const handleStatusChange = (newStatus, bpNo = null) => {
     if (!currentReq) return;
     axios.post(`/api/customer-master/requests/${currentReq.id}/status`, {
@@ -486,7 +483,6 @@ export default function CustomerMaster({ onBack }) {
       sap_bp_number: bpNo
     })
       .then(() => {
-        alert(`Request status updated to ${newStatus}`);
         openRequest(currentReq.id);
       })
       .catch(err => alert("Failed to update status: " + (err.response?.data?.detail || err.message)));
@@ -505,8 +501,6 @@ export default function CustomerMaster({ onBack }) {
     ? `${serving.length} ${serving.length === 1 ? 'transporter serves' : 'transporters serve'} ${pinInfo.pin}. ${chosenRates.length ? `Approved freight: ${chosenRates.map(r => `₹${r.rate} ${r.basis.toLowerCase()} (${r.truck_load})`).join('; ')}.` : 'No approved freight rate for the chosen transporter.'}`
     : 'Assigned from the customer PIN. You can change it.';
 
-  // Total Issues Count
-  const totalIssues = currentReq?.validation_issues?.length || 0;
   const tabCounts = currentReq?.tab_issue_counts || {};
 
   // Live GSTIN checksum check
@@ -674,21 +668,11 @@ export default function CustomerMaster({ onBack }) {
               <span>Back</span>
             </button>
             <h2 className="fw-bold mb-1 text-dark" style={{ letterSpacing: '-0.02em' }}>
-              Customer master requests
+              Customer Master
             </h2>
             <p className="text-muted small mb-0">
-              Create a customer in SAP: general, tax, finance and sales data with supporting documents.
+              All customers and their data. New applications are approved in Work Flow Approval.
             </p>
-          </div>
-          <div>
-            <button
-              type="button"
-              className="btn text-white fw-semibold px-4 py-2"
-              style={{ backgroundColor: '#005A5B', borderRadius: 8 }}
-              onClick={handleCreateNew}
-            >
-              <i className="fas fa-plus me-2"></i>New customer request
-            </button>
           </div>
         </div>
 
@@ -717,11 +701,10 @@ export default function CustomerMaster({ onBack }) {
                   onChange={(e) => setStatusFilter(e.target.value)}
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="DRAFT">Draft</option>
-                  <option value="REVIEW">Online applications to review</option>
-                  <option value="SUBMITTED">Submitted</option>
+                  <option value="REVIEW">Waiting for approval</option>
                   <option value="APPROVED">Approved</option>
                   <option value="REJECTED">Rejected</option>
+                  <option value="DRAFT">Draft</option>
                   <option value="CREATED_IN_SAP">Created in SAP</option>
                 </select>
                 <button type="submit" className="btn btn-outline-secondary px-3">
@@ -776,8 +759,10 @@ export default function CustomerMaster({ onBack }) {
                   </th>
                   <th className="py-3">REQUEST</th>
                   <th className="py-3">CUSTOMER</th>
-                  <th className="py-3">GSTIN</th>
-                  <th className="py-3">CITY</th>
+                  <th className="py-3">GSTIN / PAN</th>
+                  <th className="py-3">LOCATION</th>
+                  <th className="py-3">CONTACT</th>
+                  <th className="py-3">BANK</th>
                   <th className="py-3">STATUS</th>
                   <th className="py-3">UPDATED</th>
                   <th className="pe-4 py-3 text-end">ACTION</th>
@@ -786,16 +771,16 @@ export default function CustomerMaster({ onBack }) {
               <tbody className="divide-y">
                 {loadingList ? (
                   <tr>
-                    <td colSpan="8" className="text-center py-5 text-muted">
+                    <td colSpan="10" className="text-center py-5 text-muted">
                       <div className="spinner-border spinner-border-sm text-primary me-2"></div>
                       Loading customer requests...
                     </td>
                   </tr>
                 ) : requests.length === 0 ? (
                   <tr>
-                    <td colSpan="8" className="text-center py-5 text-muted">
+                    <td colSpan="10" className="text-center py-5 text-muted">
                       <i className="fas fa-id-card fa-3x mb-3 text-secondary d-block opacity-50"></i>
-                      No customer requests found. Click "New customer request" to begin.
+                      No customers found.
                     </td>
                   </tr>
                 ) : (
@@ -830,10 +815,21 @@ export default function CustomerMaster({ onBack }) {
                           {r.name2 && <div className="text-muted small">{r.name2}</div>}
                         </td>
                         <td className="text-monospace small">
-                          {r.gstin || '—'}
+                          <div>{r.gstin || '—'}</div>
+                          {r.pan && <div className="text-muted">{r.pan}</div>}
                         </td>
-                        <td>
-                          {r.city || '—'}
+                        <td className="small">
+                          <div>{r.city || '—'}</div>
+                          <div className="text-muted">{[GST_STATES[r.region]?.split(' — ')[1], r.postal_code].filter(Boolean).join(' ')}</div>
+                        </td>
+                        <td className="small">
+                          <div>{r.contact_person || '—'}</div>
+                          {r.mobile && <div className="text-muted">{r.mobile}</div>}
+                          {r.email && <div className="text-muted">{r.email}</div>}
+                        </td>
+                        <td className="small">
+                          <div>{r.bank_name || '—'}</div>
+                          {r.ifsc && <div className="text-muted">{r.ifsc}</div>}
                         </td>
                         <td>
                           <span className={`badge rounded-pill px-2 py-1 fw-semibold ${
@@ -842,7 +838,7 @@ export default function CustomerMaster({ onBack }) {
                             isSubmitted ? 'bg-info bg-opacity-10 text-info border border-info' :
                             isApproved ? 'bg-success bg-opacity-10 text-success border border-success' : 'bg-secondary'
                           }`}>
-                            {r.status === 'CREATED_IN_SAP' ? `SAP: ${r.sap_bp_number || 'Live'}` : r.status === 'REVIEW' ? 'TO REVIEW' : r.status}
+                            {r.status === 'CREATED_IN_SAP' ? `SAP: ${r.sap_bp_number || 'Live'}` : r.status === 'REVIEW' ? 'WAITING FOR APPROVAL' : r.status}
                           </span>
                         </td>
                         <td className="text-muted small">
@@ -883,6 +879,16 @@ export default function CustomerMaster({ onBack }) {
   // Render: 6-Step Request Form (Screenshots 4 & 5)
   // ===================================================================== //
   if (!currentReq) {
+    if (review) {
+      return (
+        <div className="custom-modal-overlay">
+          <div className="custom-modal-content p-4 text-center" role="dialog" aria-modal="true">
+            {loadError ? <p className="mb-3">{loadError}</p> : <div className="spinner-border text-primary my-4"></div>}
+            <div><button type="button" className="btn btn-outline-secondary btn-sm" onClick={onClose}>Close</button></div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="text-center py-5">
         <div className="spinner-border text-primary"></div>
@@ -891,101 +897,46 @@ export default function CustomerMaster({ onBack }) {
   }
 
   const application = currentReq.application; // set when the customer applied online
-  // An online application can be changed until it is decided; after that the customer has been told.
-  const isEditable = application ? currentReq.status === 'REVIEW' : ['DRAFT', 'REJECTED'].includes(currentReq.status);
+  const isEditable = review && canDecide && !!application && currentReq.status === 'REVIEW';
+  const show = (id) => (review ? id !== '6' : activeTab === id); // the dialog shows everything on one page
+  const removeDoc = async (docId) => {
+    if (!window.confirm('Remove this document?') || !(await flushAutosave())) return;
+    axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
+      .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
+      .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
+      .catch(() => alert('The document could not be removed.'));
+  };
+  const qualificationPart = (part) => meta?.qualification && currentReq.qualification && (
+    <CustomerQualification
+      key={`${currentReq.id}-${part}`}
+      part={part}
+      request={currentReq}
+      def={meta.qualification}
+      editable={isEditable}
+      uploadingDoc={uploadingDoc}
+      onUpload={handleDocUpload}
+      onDeleteDoc={removeDoc}
+      onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
+      onStatus={setAutosaveStatus}
+      flushers={qualFlush}
+    />
+  );
+  // Everything typed in the dialog, saved. False if something could not be saved.
+  const saveAll = async () => {
+    const parts = await Promise.all(Object.values(qualFlush.current).map(f => f()));
+    if (parts.includes(false)) { alert('Your last changes could not be saved. Check your connection and try again.'); return false; }
+    return flushAutosave();
+  };
 
-  return (
-    <div className="container-fluid py-3 px-4 bg-light min-vh-100">
-      {renderModals()}
-
-      {/* Header Bar */}
-      <div className="d-flex justify-content-between align-items-center mb-3">
-        <div>
-          <button
-            type="button"
-            className="btn btn-link text-decoration-none text-muted p-0 mb-1 d-flex align-items-center gap-1"
-            onClick={() => setView('list')}
-          >
-            <i className="fas fa-arrow-left"></i>
-            <span>All requests</span>
-          </button>
-          <div className="d-flex align-items-center gap-2">
-            <h3 className="fw-bold mb-0 text-dark">
-              {currentReq.name1 ? currentReq.name1 : 'New customer request'}
-            </h3>
-            <span className="badge bg-secondary bg-opacity-25 text-dark border">
-              {currentReq.request_no} · {currentReq.status === 'REVIEW' ? 'TO REVIEW' : currentReq.status}
-            </span>
-          </div>
-        </div>
-
-        {/* Status Pills & Actions */}
-        <div className="d-flex align-items-center gap-3">
-          <button
-            type="button"
-            className="btn btn-outline-danger btn-sm d-flex align-items-center gap-1 px-3"
-            onClick={() => setDeleteTarget(currentReq)}
-            title="Delete this customer request"
-          >
-            <i className="fas fa-trash-alt"></i>
-            <span>Delete request</span>
-          </button>
-          <span className={`badge px-3 py-2 fw-semibold rounded-pill ${
-            totalIssues > 0 ? 'bg-danger bg-opacity-10 text-danger border border-danger' : 'bg-success bg-opacity-10 text-success border border-success'
-          }`}>
-            <i className={`fas ${totalIssues > 0 ? 'fa-exclamation-triangle' : 'fa-check'} me-1`}></i>
-            {totalIssues > 0 ? `${totalIssues} items to fix` : '0 issues — ready'}
-          </span>
-          <span className="text-muted small d-flex align-items-center gap-1">
-            <i className={`fas ${autosaveStatus === 'Saving...' ? 'fa-sync fa-spin text-primary' : 'fa-check text-success'}`}></i>
-            {autosaveStatus}
-          </span>
-        </div>
-      </div>
-
-      {application && <ApplicationBanner request={currentReq} onOpen={openRequest} />}
-
-      {/* 6-Step Horizontal Tabs (Screenshot 4) */}
-      <div className="card border-0 shadow-sm rounded-3 mb-4">
-        <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
-          {STEPS.map(([id, name], i) => ({ id, label: `${i + 1} ${name}` })).map(tab => {
-            const count = (tabCounts[tab.id] || 0) + (tab.id === '0' ? tabCounts['7'] || 0 : 0);
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                className={`btn btn-sm d-flex align-items-center gap-2 rounded-2 px-3 py-2 fw-semibold ${
-                  isActive ? 'btn-primary' : 'btn-light text-muted'
-                }`}
-                style={isActive ? { backgroundColor: '#005A5B', borderColor: '#005A5B' } : {}}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <span>{tab.label}</span>
-                {count > 0 && (
-                  <span className={`badge rounded-pill ${isActive ? 'bg-white text-danger' : 'bg-danger text-white'}`} style={{ fontSize: 10 }}>
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Content */}
-      <div className="row g-4">
-        <div className="col-12">
+  const body = (
           <div className="card border-0 shadow-sm rounded-3 p-4">
             
             {/* ---------------- TAB 0: DOCUMENTS, THEN QUALIFICATION (step 1) ---------------- */}
-            {activeTab === '0' && (
-              <div>
-                <h5 className="fw-bold mb-1 text-dark">{application ? "The customer's documents" : 'Start with the documents'}</h5>
+            {show('0') && (
+              <div id="rv-0" className="rv-sec">
+                <h5 className="fw-bold mb-1 text-dark">Documents</h5>
                 <p className="text-muted small mb-3">
-                  {application ? 'Uploaded by the customer. Each one was read automatically, checked against the official records (Microvista) and filled into the other tabs.' : <>Upload the GST certificate, PAN card and a cancelled cheque, plus the Certificate of Incorporation and
-                  Udyam certificate where they apply. Each one is read automatically and verified against the official
-                  records (Microvista), and the details are filled into the other tabs for you.</>}
+                  {application ? 'Uploaded by the customer. ' : ''}Each one was read automatically and checked against the official records (Microvista). The data below comes from them.
                 </p>
                 <div className="row g-3">
                   {STEP1_DOCS.map(dt => {
@@ -1083,7 +1034,7 @@ export default function CustomerMaster({ onBack }) {
                   })}
                 </div>
                 {/* The same fields as in General data and Finance, so nobody has to go looking for them. Locked during an upload, which reloads the request. */}
-                <div className="border-top mt-4 pt-4">
+                <div className="border-top mt-4 pt-4 rv-hide">
                   <h5 className="fw-bold mb-1 text-dark">Contact and credit</h5>
                   <p className="text-muted small mb-3">The documents don&apos;t have these. What you enter here also fills General data and Finance.</p>
                   <div className="row g-3">
@@ -1094,30 +1045,11 @@ export default function CustomerMaster({ onBack }) {
                     <FormField label="Credit limit" disabled={!isEditable || !!uploadingDoc} value={currentReq.company_code_data?.credit_limit} onChange={(v) => handleFieldChange('company_code', 'credit_limit', v)} maxLength={16} inputMode="decimal" hint="Amount, digits only" />
                   </div>
                 </div>
-                {application && <div className="border-top mt-4 pt-4"><CustomerAnswers key={currentReq.id} request={currentReq} /></div>}
-                {/* Qualification: NDA and contract, questionnaire, scorecard */}
-                {meta?.qualification && currentReq.qualification && (
-                  <div className="border-top mt-4 pt-4">
-                    <CustomerQualification
-                      key={currentReq.id}
-                      request={currentReq}
-                      def={meta.qualification}
-                      editable={isEditable || currentReq.status === 'SUBMITTED'}
-                      uploadingDoc={uploadingDoc}
-                      onUpload={handleDocUpload}
-                      onDeleteDoc={async (docId) => {
-                        if (!window.confirm('Remove this document?') || !(await flushAutosave())) return;
-                        axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
-                          .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
-                          .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
-                          .catch(() => alert('The document could not be removed.'));
-                      }}
-                      onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
-                      onStatus={setAutosaveStatus}
-                    />
-                  </div>
-                )}
-                <div className="d-flex justify-content-end mt-4">
+                {review && <div className="mt-4">{qualificationPart('documents')}</div>}
+                {application && <div id="rv-answers" className="border-top mt-4 pt-4"><CustomerAnswers expanded={review} key={currentReq.id} request={currentReq} /></div>}
+                {/* Qualification: NDA and contract, questionnaire, scorecard. In the dialog the documents come first and the assessment last. */}
+                {!review && <div className="border-top mt-4 pt-4">{qualificationPart()}</div>}
+                <div className="d-flex justify-content-end mt-4 rv-hide">
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('1')}>
                     Next: General data <i className="fas fa-arrow-right ms-1"></i>
                   </button>
@@ -1126,8 +1058,8 @@ export default function CustomerMaster({ onBack }) {
             )}
 
             {/* ---------------- TAB 1: GENERAL DATA ---------------- */}
-            {activeTab === '1' && (
-              <div>
+            {show('1') && (
+              <div id="rv-1" className="rv-sec rv-fill">
                 <h5 className="fw-bold mb-1 text-dark">Business partner</h5>
                 <p className="text-muted small mb-3">Organisation-level data shared by all roles.</p>
 
@@ -1342,7 +1274,7 @@ export default function CustomerMaster({ onBack }) {
                       <div className="text-danger mt-1" style={{ fontSize: 11 }}>PIN not found in the India Post list. Fill the address by hand.</div>
                     )}
                     {pinLookup === 'found' && pinInfo?.localities?.length > 0 && isEditable && (
-                      <select
+                      <select data-helper
                         className="form-select form-select-sm mt-1"
                         value={pinInfo.localities.includes(currentReq.street2) ? currentReq.street2 : ''}
                         onChange={(e) => e.target.value && handleFieldChange('general', 'street2', e.target.value)}
@@ -1452,7 +1384,7 @@ export default function CustomerMaster({ onBack }) {
                   <FormField label="Contact person" disabled={!isEditable} value={currentReq.contact_person} onChange={(v) => handleFieldChange('general', 'contact_person', v)} maxLength={40} />
                 </div>
 
-                <div className="d-flex justify-content-end mt-4">
+                <div className="d-flex justify-content-end mt-4 rv-hide">
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('2')}>
                     Next: Tax & GST &rarr;
                   </button>
@@ -1461,8 +1393,8 @@ export default function CustomerMaster({ onBack }) {
             )}
 
             {/* ---------------- TAB 2: TAX & GST ---------------- */}
-            {activeTab === '2' && (
-              <div>
+            {show('2') && (
+              <div id="rv-2" className="rv-sec rv-fill">
                 <h5 className="fw-bold mb-1 text-dark">GST and PAN</h5>
                 <p className="text-muted small mb-3">GSTIN is checked for format and check digit; PAN and state must match it.</p>
 
@@ -1616,7 +1548,7 @@ export default function CustomerMaster({ onBack }) {
                   </table>
                 </div>
 
-                <div className="d-flex justify-content-between mt-4">
+                <div className="d-flex justify-content-between mt-4 rv-hide">
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('1')}>
                     &larr; General data
                   </button>
@@ -1628,8 +1560,8 @@ export default function CustomerMaster({ onBack }) {
             )}
 
             {/* ---------------- TAB 3: FINANCE (FLCU00) ---------------- */}
-            {activeTab === '3' && (
-              <div>
+            {show('3') && (
+              <div id="rv-3" className="rv-sec rv-fill">
                 <h5 className="fw-bold mb-1 text-dark">Company code data (FLCU00)</h5>
                 <p className="text-muted small mb-3">Accounting configuration for customer receivables and payment control.</p>
 
@@ -1733,7 +1665,7 @@ export default function CustomerMaster({ onBack }) {
                   <FormField label="Credit limit" sap="KNKK-KLIMK" disabled={!isEditable} value={currentReq.company_code_data?.credit_limit} onChange={(v) => handleFieldChange('company_code', 'credit_limit', v)} col="col-md-6" maxLength={16} inputMode="decimal" />
                 </div>
 
-                <div className="d-flex justify-content-between mt-4">
+                <div className="d-flex justify-content-between mt-4 rv-hide">
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('2')}>
                     &larr; Tax & GST
                   </button>
@@ -1745,8 +1677,8 @@ export default function CustomerMaster({ onBack }) {
             )}
 
             {/* ---------------- TAB 4: SALES AREA (FLCU01) ---------------- */}
-            {activeTab === '4' && (
-              <div>
+            {show('4') && (
+              <div id="rv-4" className="rv-sec rv-fill">
                 <h5 className="fw-bold mb-1 text-dark">Sales area data (FLCU01)</h5>
                 <p className="text-muted small mb-3">Order processing, delivering plant, pricing and commercial terms.</p>
 
@@ -1954,20 +1886,20 @@ export default function CustomerMaster({ onBack }) {
                     onChange={(v) => handleFieldChange('sales_area', 'transporter_id', Number(v) || null)} hint={transportHint} />
                 </div>
 
-                <div className="d-flex justify-content-between mt-4">
+                <div className="d-flex justify-content-between mt-4 rv-hide">
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('3')}>
                     &larr; Finance
                   </button>
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('5')}>
-                    Next: Bank & documents &rarr;
+                    Next: Bank &rarr;
                   </button>
                 </div>
               </div>
             )}
 
             {/* ---------------- TAB 5: BANK & DOCUMENTS ---------------- */}
-            {activeTab === '5' && (
-              <div>
+            {show('5') && (
+              <div id="rv-5" className="rv-sec rv-fill">
                 <h5 className="fw-bold mb-1 text-dark">Bank details</h5>
                 <p className="text-muted small mb-3">Bank account information for refund or advance payment matching.</p>
 
@@ -2048,182 +1980,30 @@ export default function CustomerMaster({ onBack }) {
                   <FormField label="TAN" disabled={!isEditable} value={currentReq.tan} onChange={(v) => handleFieldChange('general', 'tan', v)} col="col-md-6" upper maxLength={10} ph="ABCD12345E" />
                 </div>
 
-                <h5 className="fw-bold mb-1 text-dark mt-4">Supporting documents & Smart Verification</h5>
-                <p className="text-muted small mb-3">Upload KYC documents. The system validates GSTIN/PAN against document text.</p>
-
-                <div className="list-group mb-4">
-                  {(meta?.document_types || []).map(dt => {
-                    const uploaded = (currentReq.documents || []).find(d => d.doc_type === dt.code);
-                    const isUploading = uploadingDoc === dt.code;
-                    return (
-                      <div key={dt.code} className="list-group-item d-flex justify-content-between align-items-center p-3">
-                        <div className="d-flex align-items-start gap-3">
-                          <div
-                            className={`rounded-circle d-flex align-items-center justify-content-center text-white flex-shrink-0 ${
-                              uploaded ? 'bg-success' : dt.mandatory ? 'bg-warning text-dark' : 'bg-secondary'
-                            }`}
-                            style={{ width: 36, height: 36 }}
-                          >
-                            <i className={`fas ${uploaded ? 'fa-check' : 'fa-file-upload'}`}></i>
-                          </div>
-                          <div>
-                            <div className="fw-semibold text-dark">
-                              {dt.name} {dt.mandatory && <span className="text-danger">*</span>}
-                            </div>
-                            <div className="text-muted small">
-                              Accepted formats: {dt.formats}
-                            </div>
-                            {uploaded && (
-                              <div className="mt-1">
-                                <span className={`badge rounded-pill me-2 ${
-                                  uploaded.note_kind === 'ok' ? 'bg-success bg-opacity-10 text-success border border-success' :
-                                  uploaded.note_kind === 'warn' ? 'bg-warning bg-opacity-10 text-warning border border-warning' : 'bg-danger'
-                                }`}>
-                                  {uploaded.note_kind === 'ok' ? 'Verified' : 'Review Needed'}
-                                </span>
-                                <span className="text-muted small" style={{ fontSize: 11 }}>
-                                  {uploaded.extract_note}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="d-flex align-items-center gap-2">
-                          {uploaded ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openFile(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`)}
-                                className="btn btn-sm btn-outline-secondary"
-                              >
-                                <i className="fas fa-eye me-1"></i>View
-                              </button>
-                              {isEditable && (
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-outline-danger"
-                                  onClick={() => {
-                                    if (confirm("Remove this document?")) {
-                                      axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}`)
-                                        .then(() => openRequest(currentReq.id));
-                                    }
-                                  }}
-                                >
-                                  <i className="fas fa-trash"></i>
-                                </button>
-                              )}
-                            </>
-                          ) : isEditable ? (
-                            <label className="btn btn-sm btn-outline-primary mb-0">
-                              {isUploading ? (
-                                <>
-                                  <span className="spinner-border spinner-border-sm me-1"></span>
-                                  Reading...
-                                </>
-                              ) : (
-                                <>
-                                  <i className="fas fa-upload me-1"></i>Upload
-                                </>
-                              )}
-                              <input
-                                type="file"
-                                hidden
-                                accept={dt.formats.includes('PDF') ? '.pdf,.png,.jpg,.jpeg' : '.pdf'}
-                                disabled={isUploading}
-                                onChange={(e) => handleDocUpload(dt.code, e.target.files?.[0])}
-                              />
-                            </label>
-                          ) : (
-                            <span className="badge bg-light text-muted border">Not uploaded</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="d-flex justify-content-between mt-4">
+                <div className="d-flex justify-content-between mt-4 rv-hide">
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('4')}>
                     &larr; Sales area
                   </button>
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('6')}>
-                    Next: Review & export &rarr;
+                    Next: SAP export &rarr;
                   </button>
                 </div>
               </div>
             )}
 
             {/* ---------------- TAB 6: REVIEW & EXPORT ---------------- */}
-            {activeTab === '6' && (
+            {show('6') && (
               <div>
-                <h5 className="fw-bold mb-1 text-dark">Review, Submission & SAP Technical Export</h5>
-                <p className="text-muted small mb-3">{application ? 'Everything must be complete before this customer can be approved.' : 'Zero-issue verification before submitting to Master Data workflow.'}</p>
-
-                {/* Validation Summary Box */}
-                {totalIssues > 0 ? (
-                  <div className="alert alert-danger border-0 shadow-sm p-3 mb-4 rounded-3">
-                    <div className="d-flex align-items-center gap-2 fw-bold text-danger mb-2">
-                      <i className="fas fa-exclamation-triangle"></i>
-                      <span>{totalIssues} mandatory validation issues must be resolved:</span>
-                    </div>
-                    <ul className="mb-0 ps-3 small">
-                      {currentReq.validation_issues.map((iss, idx) => (
-                        <li key={idx} className="mb-1">
-                          <span className="badge bg-secondary me-2">Step {stepNo(iss.tab)}</span>
-                          <span className="text-dark fw-semibold">{iss.message}</span>
-                          <button
-                            type="button"
-                            className="btn btn-link btn-sm p-0 ms-2 text-decoration-none"
-                            onClick={() => setActiveTab(tabOf(iss.tab))}
-                          >
-                            Fix &rarr;
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : (
-                  <div className="alert alert-success border-0 shadow-sm p-4 mb-4 rounded-3 text-center">
-                    <i className="fas fa-check-circle text-success fa-3x mb-2 d-block"></i>
-                    <h5 className="fw-bold text-success mb-1">Zero-Issue Verification Passed!</h5>
-                    <p className="text-muted small mb-0">
-                      All general, address, GST, company code, sales area, bank and KYC document rules have been validated.
-                    </p>
-                  </div>
-                )}
-
-                {currentReq.status === 'REVIEW' && <ApplicationDecision request={currentReq} issues={totalIssues} beforeSend={flushAutosave} onDecided={() => openRequest(currentReq.id)} />}
+                <h5 className="fw-bold mb-3 text-dark">SAP export</h5>
 
                 {/* Action Buttons */}
                 <div className="d-flex gap-3 flex-wrap mb-4">
-                  {application && currentReq.status === 'APPROVED' && (
+                  {currentReq.status === 'APPROVED' && (
                     <button type="button" className="btn btn-success px-3 py-2 fw-semibold" onClick={() => {
                       const bp = prompt('SAP BP number of this customer:')?.trim();
                       if (bp) handleStatusChange('CREATED_IN_SAP', bp);
                     }}>Enter SAP number</button>
                   )}
-                  {isEditable && !application && (
-                    <button
-                      type="button"
-                      className="btn text-white px-4 py-2 fw-semibold"
-                      style={{ backgroundColor: '#005A5B', borderRadius: 8 }}
-                      disabled={totalIssues > 0 || submitting}
-                      onClick={handleSubmit}
-                    >
-                      {submitting ? (
-                        <>
-                          <span className="spinner-border spinner-border-sm me-2"></span>
-                          Submitting...
-                        </>
-                      ) : (
-                        <>
-                          <i className="fas fa-paper-plane me-2"></i>Submit for Master Data Approval
-                        </>
-                      )}
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     className="btn btn-outline-success px-3 py-2 fw-semibold"
@@ -2240,28 +2020,6 @@ export default function CustomerMaster({ onBack }) {
                     <i className="fas fa-code me-2"></i>Download SAP JSON
                   </button>
 
-                  {/* Workflow Approval Action (Admin/Approver) */}
-                  {currentReq.status === 'SUBMITTED' && (
-                    <div className="ms-auto d-flex gap-2">
-                      <button
-                        type="button"
-                        className="btn btn-success btn-sm px-3"
-                        onClick={() => {
-                          const bp = prompt("Enter SAP BP Number (e.g. 20000010) or leave blank for approval:", "20000010");
-                          handleStatusChange(bp ? 'CREATED_IN_SAP' : 'APPROVED', bp);
-                        }}
-                      >
-                        <i className="fas fa-check me-1"></i>Approve & Create in SAP
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-outline-danger btn-sm px-3"
-                        onClick={() => handleStatusChange('REJECTED')}
-                      >
-                        <i className="fas fa-times me-1"></i>Reject
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 {/* Quick Summary Grid */}
@@ -2284,7 +2042,122 @@ export default function CustomerMaster({ onBack }) {
               </div>
             )}
 
+            {review && application && <div id="rv-assessment" className="rv-sec">{qualificationPart('assessment')}</div>}
           </div>
+  );
+
+  if (review) {
+    const statusText = { REVIEW: 'Waiting for approval', APPROVED: 'Approved', REJECTED: 'Rejected', CREATED_IN_SAP: 'Created in SAP' }[currentReq.status] || currentReq.status;
+    const goTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const close = async () => { if (!isEditable || (await saveAll())) onClose(); };
+    return (
+      <div className="custom-modal-overlay cust-review">
+        {renderModals()}
+        <div className="cr-dialog" role="dialog" aria-modal="true" aria-label={`Customer application ${currentReq.request_no}`}>
+          <div className="cr-head">
+            <div className="d-flex justify-content-between align-items-start gap-3">
+              <div>
+                <h4 className="fw-bold mb-1 text-dark">{currentReq.name1 || 'Customer application'}</h4>
+                <div className="small text-muted">{currentReq.request_no} · {statusText}</div>
+              </div>
+              <div className="d-flex align-items-center gap-3">
+                {isEditable && <span className="small text-muted">{autosaveStatus}</span>}
+                <button type="button" className="btn-close" aria-label="Close" onClick={close}></button>
+              </div>
+            </div>
+            <div className="d-flex gap-1 flex-wrap mt-2">
+              {REVIEW_SECTIONS.map(([id, name, tabs]) => {
+                const count = tabs.reduce((n, t) => n + (tabCounts[t] || 0), 0);
+                return (
+                  <button key={id} type="button" className="btn btn-light btn-sm" onClick={() => goTo(id)}>
+                    {name}{count > 0 && <span className="badge rounded-pill bg-danger ms-2">{count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="cr-body" ref={reviewBody}>
+            {application && <ApplicationBanner request={currentReq} review editable={isEditable} emptyCount={emptyCount} />}
+            {body}
+          </div>
+          {currentReq.status === 'REVIEW' && canDecide && (
+            <div className="cr-foot">
+              <ApplicationDecision request={currentReq} issues={currentReq.validation_issues || []} uploading={!!uploadingDoc} onShowIssue={(tab) => goTo(`rv-${tabOf(tab)}`)}
+                beforeSend={saveAll} onDecided={() => { openRequest(currentReq.id); onDecided?.(); }} />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="container-fluid py-3 px-4 bg-light min-vh-100">
+      {renderModals()}
+
+      {/* Header Bar */}
+      <div className="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <button
+            type="button"
+            className="btn btn-link text-decoration-none text-muted p-0 mb-1 d-flex align-items-center gap-1"
+            onClick={() => setView('list')}
+          >
+            <i className="fas fa-arrow-left"></i>
+            <span>All customers</span>
+          </button>
+          <div className="d-flex align-items-center gap-2">
+            <h3 className="fw-bold mb-0 text-dark">
+              {currentReq.name1 ? currentReq.name1 : 'Unnamed customer'}
+            </h3>
+            <span className="badge bg-secondary bg-opacity-25 text-dark border">
+              {currentReq.request_no} · {currentReq.status === 'REVIEW' ? 'WAITING FOR APPROVAL' : currentReq.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Status Pills & Actions */}
+        <div className="d-flex align-items-center gap-3">
+          <button
+            type="button"
+            className="btn btn-outline-danger btn-sm d-flex align-items-center gap-1 px-3"
+            onClick={() => setDeleteTarget(currentReq)}
+            title="Delete this customer"
+          >
+            <i className="fas fa-trash-alt"></i>
+            <span>Delete</span>
+          </button>
+        </div>
+      </div>
+
+      {application && <ApplicationBanner request={currentReq} onOpen={openRequest} />}
+
+      {/* 6-Step Horizontal Tabs (Screenshot 4) */}
+      <div className="card border-0 shadow-sm rounded-3 mb-4">
+        <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
+          {STEPS.map(([id, name], i) => ({ id, label: `${i + 1} ${name}` })).map(tab => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`btn btn-sm d-flex align-items-center gap-2 rounded-2 px-3 py-2 fw-semibold ${
+                  isActive ? 'btn-primary' : 'btn-light text-muted'
+                }`}
+                style={isActive ? { backgroundColor: '#005A5B', borderColor: '#005A5B' } : {}}
+                onClick={() => setActiveTab(tab.id)}
+              >
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="row g-4">
+        <div className="col-12">
+          {body}
         </div>
       </div>
 
@@ -2299,16 +2172,6 @@ export default function CustomerMaster({ onBack }) {
         </span>
         <span className="badge bg-light text-dark border text-start text-wrap p-2">
           <span className="fw-bold text-primary">FLCU01</span>: SD Customer (Sales Org, Distribution Channel, Plant, Incoterms)
-        </span>
-        <span className="d-flex align-items-center gap-3 text-muted ms-auto">
-          <span className="d-flex align-items-center gap-1">
-            <span className="d-inline-block rounded-circle bg-warning" style={{ width: 8, height: 8 }}></span>
-            Filled automatically
-          </span>
-          <span className="d-flex align-items-center gap-1">
-            <span className="d-inline-block rounded-circle bg-danger" style={{ width: 8, height: 8 }}></span>
-            Needs attention
-          </span>
         </span>
       </div>
     </div>

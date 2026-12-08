@@ -5,22 +5,23 @@ import { errText, openFile } from '../../utils/portalApi';
 const when = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
 /** What the customer answered on the Become a Customer page. Read-only: these are their words, not ours. */
-export function CustomerAnswers({ request }) {
+export function CustomerAnswers({ request, expanded }) {
   const app = request.application;
-  const [open, setOpen] = useState(0);
   const sections = app.answers || [];
+  const [open, setOpen] = useState(() => new Set(expanded ? sections.map((_, i) => i) : [0]));
+  const toggle = (i) => setOpen((cur) => { const next = new Set(cur); if (!next.delete(i)) next.add(i); return next; });
   return (
     <div>
-      <h5 className="fw-bold mb-1 text-dark">The customer&apos;s answers</h5>
+      <h5 className="fw-bold mb-1 text-dark">Questionnaire answers</h5>
       <p className="text-muted small mb-3">Sent by the customer on {when(app.submitted_at)}. Questions they left empty are not shown.</p>
       {sections.length === 0 && <div className="text-muted small">No answers.</div>}
       {sections.map((s, i) => (
         <div className="border rounded-3 mb-2" key={s.title}>
-          <button type="button" className="btn w-100 d-flex justify-content-between align-items-center px-3 py-2 text-start" aria-expanded={open === i} onClick={() => setOpen(open === i ? -1 : i)}>
+          <button type="button" className="btn w-100 d-flex justify-content-between align-items-center px-3 py-2 text-start" aria-expanded={open.has(i)} onClick={() => toggle(i)}>
             <span className="fw-semibold text-dark">{s.title}</span>
-            <span className="small text-muted">{s.items.length} answered<i className={`fas fa-chevron-${open === i ? 'up' : 'down'} ms-3`}></i></span>
+            <span className="small text-muted">{s.items.length} answered<i className={`fas fa-chevron-${open.has(i) ? 'up' : 'down'} ms-3`}></i></span>
           </button>
-          {open === i && (
+          {open.has(i) && (
             <div className="border-top px-3 py-3"><dl className="row small mb-0">
               {s.items.map((x, j) => (
                 <React.Fragment key={j}>
@@ -48,12 +49,16 @@ export function CustomerAnswers({ request }) {
 }
 
 /** Shown above the tabs: where the application stands, and whether we may already know this customer. */
-export function ApplicationBanner({ request, onOpen }) {
+export function ApplicationBanner({ request, onOpen, review, editable, emptyCount }) {
   const app = request.application;
   return (
     <>
       {request.status === 'REVIEW' && (
-        <div className="alert alert-info py-2 small">The customer applied online. Check the documents and answers, complete the other tabs, then approve or reject in the last step.</div>
+        <div className="alert alert-info py-2 small">
+          {!review ? 'Waiting for approval. An approver completes and decides it in Work Flow Approval.'
+            : editable ? <>Check the documents and answers, then fill in what is missing. Empty fields are yellow{emptyCount > 0 ? `: ${emptyCount} left` : ': none left'}. Only the ones marked * are needed to approve. Changes are saved as you type.</>
+              : 'Waiting for approval.'}
+        </div>
       )}
       {app.decided_at && (
         <div className={`alert py-2 small ${request.status === 'REJECTED' ? 'alert-danger' : 'alert-success'}`}>
@@ -64,7 +69,7 @@ export function ApplicationBanner({ request, onOpen }) {
         <div className="alert alert-warning py-2 small">
           Possible duplicate: the same GSTIN or PAN is also in{' '}
           {app.duplicates.map((d, i) => (
-            <React.Fragment key={d.id}>{i > 0 && ', '}<button type="button" className="btn btn-link btn-sm p-0 align-baseline" onClick={() => onOpen(d.id)}>{d.request_no}</button> ({d.name1 || 'no name'}, {d.status.toLowerCase().replaceAll('_', ' ')})</React.Fragment>
+            <React.Fragment key={d.id}>{i > 0 && ', '}{onOpen ? <button type="button" className="btn btn-link btn-sm p-0 align-baseline" onClick={() => onOpen(d.id)}>{d.request_no}</button> : <strong>{d.request_no}</strong>} ({d.name1 || 'no name'}, {d.status.toLowerCase().replaceAll('_', ' ')})</React.Fragment>
           ))}.
         </div>
       )}
@@ -72,8 +77,8 @@ export function ApplicationBanner({ request, onOpen }) {
   );
 }
 
-/** Approve or reject, in the last step. The server checks that the user is in the approver group. */
-export function ApplicationDecision({ request, issues, beforeSend, onDecided }) {
+/** Approve or reject, at the bottom of the review dialog. The server checks that the user is in the approver group. */
+export function ApplicationDecision({ request, issues, uploading, onShowIssue, beforeSend, onDecided }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -95,8 +100,7 @@ export function ApplicationDecision({ request, issues, beforeSend, onDecided }) 
   };
 
   return (
-    <div className="border rounded-3 p-3 mb-4">
-      <h6 className="fw-bold text-dark mb-2">Decision</h6>
+    <div>
       {error && <div className="alert alert-danger py-2 small">{error}</div>}
       {rejecting ? (
         <>
@@ -109,13 +113,22 @@ export function ApplicationDecision({ request, issues, beforeSend, onDecided }) 
           </div>
         </>
       ) : (
-        <>
-          <div className="d-flex gap-2">
-            <button type="button" className="btn btn-success px-4" disabled={busy || issues > 0} onClick={() => send('approved')}><i className="fas fa-check me-1"></i>{busy ? 'Saving…' : 'Approve'}</button>
-            <button type="button" className="btn btn-outline-danger px-4" disabled={busy} onClick={() => setRejecting(true)}><i className="fas fa-times me-1"></i>Reject</button>
+        <div className="d-flex justify-content-between align-items-center gap-3 flex-wrap">
+          <div className="small" style={{ flex: '1 1 300px' }}>
+            {issues.length === 0 ? <span className="text-success fw-semibold"><i className="fas fa-check me-1"></i>Ready to approve</span> : (
+              <>
+                <span className="text-danger fw-semibold">{issues.length} {issues.length === 1 ? 'item is' : 'items are'} needed to approve: </span>
+                {issues.slice(0, 4).map((x, i) => (
+                  <React.Fragment key={x.field + x.message}>{i > 0 && ' · '}<button type="button" className="btn btn-link btn-sm p-0 align-baseline" onClick={() => onShowIssue(x.tab)}>{x.message}</button></React.Fragment>
+                ))}{issues.length > 4 && ` · and ${issues.length - 4} more`}
+              </>
+            )}
           </div>
-          {issues > 0 && <div className="small text-muted mt-2">Resolve the {issues} {issues === 1 ? 'item' : 'items'} above to approve.</div>}
-        </>
+          <div className="d-flex gap-2">
+            <button type="button" className="btn btn-outline-danger px-4" disabled={busy || uploading} onClick={() => setRejecting(true)}><i className="fas fa-times me-1"></i>Reject</button>
+            <button type="button" className="btn btn-success px-4" disabled={busy || uploading || issues.length > 0} onClick={() => send('approved')}><i className="fas fa-check me-1"></i>{busy ? 'Saving…' : 'Approve customer'}</button>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import CustomerMaster from './CustomerMaster';
 import Button from '../common/Button';
 import SecureDocumentViewer from '../common/SecureDocumentViewer';
 import { useAccess } from '../../access/useAccess';
@@ -2168,7 +2169,16 @@ const AdminWorkflows = ({ subTab = 'wf_dashboard', onNavigate, onBack }) => {
       )}
 
       {/* REQUEST DETAILS AND ACTIONS MODAL */}
-      {selectedRequest && (
+      {selectedRequest?.request_type === 'customer_application' && (
+        <CustomerMaster
+          key={selectedRequest.id}
+          reviewId={selectedRequest.request_metadata?.customer_request_id}
+          canDecide={access.can('admin-workflows', 'decide')}
+          onClose={() => setSelectedRequest(null)}
+          onDecided={fetchAllData}
+        />
+      )}
+      {selectedRequest && selectedRequest.request_type !== 'customer_application' && (
         <div className="custom-modal-overlay">
           <div className="custom-modal-content" style={{ maxWidth: '650px' }}>
             <div className="custom-modal-header bg-white border-bottom-0 pt-4 px-4 pb-2">
@@ -2907,13 +2917,7 @@ const AdminWorkflows = ({ subTab = 'wf_dashboard', onNavigate, onBack }) => {
               )}
 
               {/* Approve / Reject Controls */}
-              {selectedRequest.request_type === 'customer_application' && (
-                <div className="alert alert-info small mt-3 mb-0">
-                  Decided in Customer Master: open {selectedRequest.request_metadata?.request_no || 'the application'} there to check the documents and answers, complete the record, and approve or reject.
-                  {isEmployee && <button type="button" className="btn btn-link btn-sm p-0 ms-2 align-baseline" onClick={() => { setSelectedRequest(null); onNavigate?.('customer'); }}>Open Customer Master</button>}
-                </div>
-              )}
-              {selectedRequest.status === 'pending' && selectedRequest.request_type !== 'customer_application' && access.can('admin-workflows', 'decide') && (
+              {selectedRequest.status === 'pending' && access.can('admin-workflows', 'decide') && (
                 myStageAction ? (
                   <div className="border-top pt-3 mt-3">
                     <div className="bg-light p-3 rounded small">
