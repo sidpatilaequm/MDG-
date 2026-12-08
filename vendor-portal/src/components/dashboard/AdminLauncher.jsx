@@ -11,22 +11,15 @@ import AdminEnterpriseStructure from './AdminEnterpriseStructure';
 import AdminDocumentTypes from './AdminDocumentTypes';
 import PurchaseOrder from './PurchaseOrder';
 import AdminWorkflows from './AdminWorkflows';
-import AdminAnalytics from './AdminAnalytics';
 import AdminReports from './AdminReports';
-import AdminLabelDesigner from './AdminLabelDesigner';
 import AdminEmailTemplates from './AdminEmailTemplates';
-import AdminReportSchedules from './AdminReportSchedules';
-import AdminExcelMappings from './AdminExcelMappings';
 import PlatformCredentialsPanel from '../common/PlatformCredentialsPanel';
-import AdminOrgConfig from './AdminOrgConfig';
 import AdminDirectorySync from './AdminDirectorySync';
 import AdminGoogleDirectorySync from './AdminGoogleDirectorySync';
 import Questionnaire from './Questionnaire';
 import BudgetApp from './BudgetApp';
 import AdminRoles from './AdminRoles';
 import AdminOpsDashboard from './AdminOpsDashboard';
-import AdminSupportDesk from './AdminSupportDesk';
-import AdminEmployeeTickets from './AdminEmployeeTickets';
 import EmployeeDashboards from './EmployeeDashboards';
 import AdminFieldMasking from './AdminFieldMasking';
 import CustomerMaster from './CustomerMaster';
@@ -118,15 +111,7 @@ const MENU = {
         ownChrome: true,
         real: (onBack) => <AdminEnterpriseStructure onBack={onBack} />,
       },
-      analytics: {
-        name: 'Analytics', icon: 'fa-chart-line', color: 'info',
-        desc: 'Reports published in Report Designer, and vendors\' own SAP exports.',
-        ownChrome: true,
-        real: (onBack) => <AdminReports onBack={onBack} />,
-      },
       opsDashboard: { name: 'Operations Dashboard', icon: 'fa-heartbeat', color: 'danger', desc: 'Is everything working, is anything stuck, and what needs attention — in plain words.', ownChrome: true, real: (onBack) => <AdminOpsDashboard onBack={onBack} /> },
-      supportDesk: { name: 'Support Desk (Admin)', icon: 'fa-headset', color: 'warning', desc: 'Assign employees to groups, set managers, and see every ticket raised so far.', ownChrome: true, real: (onBack) => <AdminSupportDesk onBack={onBack} /> },
-      employeeTickets: { name: 'Employee Tickets', icon: 'fa-life-ring', color: 'warning', desc: 'Open-ended issues employees have raised directly to the admins — reply or close them here.', ownChrome: true, real: (onBack) => <AdminEmployeeTickets onBack={onBack} /> },
       fieldMasking: { name: 'Sensitive Field Masking', icon: 'fa-user-shield', color: 'danger', desc: 'Which fields (PAN, bank account, contact phone/email) show masked by default, and the OTP needed to reveal one.', ownChrome: true, real: (onBack) => <AdminFieldMasking onBack={onBack} /> },
       users: { name: 'User Accounts', icon: 'fa-user-cog', color: 'primary', desc: 'People who can sign in, and their role.', ownChrome: true, real: (onBack) => <AdminUsers onBack={onBack} /> },
       roles: { name: 'Roles & Access', icon: 'fa-user-shield', color: 'primary', desc: 'Choose which screens and actions each kind of employee can see.', ownChrome: true, real: (onBack) => <AdminRoles onBack={onBack} /> },
@@ -152,19 +137,8 @@ const MENU = {
         name: 'Workflow Templates', icon: 'fa-project-diagram', color: 'primary', desc: 'Approval routes for requisitions, orders and invoices.',
         ownChrome: true, real: (onBack, subTab, onNavigate) => <AdminWorkflows subTab={subTab} onNavigate={onNavigate} onBack={onBack} />
       },
-      orgConfig: { name: 'Organisation Configuration', icon: 'fa-sliders-h', color: 'primary', desc: 'Turn entire procurement stages on or off for every vendor and employee.', ownChrome: true, real: (onBack) => <AdminOrgConfig onBack={onBack} /> },
       emails: { name: 'Email Templates', icon: 'fa-envelope', color: 'warning', desc: 'Messages the portal sends to vendors and staff.', real: () => <AdminEmailTemplates /> },
-      reportSchedules: { name: 'Report Schedules', icon: 'fa-clock', color: 'info', desc: 'Send an analytics report to specified people on a recurring basis.', real: () => <AdminReportSchedules /> },
-      excelMappings: { name: 'FolderIt Sync', icon: 'fa-file-excel', color: 'success', desc: 'FolderIt credentials, Purchase Order auto-sync, and which column of each SAP report excel (payments, returns, credit notes, invoices, stock) feeds which real table column.', real: () => <AdminExcelMappings /> },
       questionnaires: { name: 'Questionnaires', icon: 'fa-list-alt', color: 'info', desc: 'Forms vendors fill in at onboarding and audit.', ownChrome: true, real: (onBack) => <Questionnaire onBack={onBack} /> },
-      reportDesigner: {
-        name: 'Report Designer', icon: 'fa-chart-pie', color: 'success', desc: 'Build custom reports against the live database — bind boxes to tables, add formulas, publish role-scoped links.',
-        real: () => <AdminAnalytics />,
-      },
-      labelDesigner: {
-        name: 'Label Designer', icon: 'fa-tag', color: 'primary', desc: 'Design barcode/shipping labels. Formats designed here are what ASN and other features render real labels from.',
-        real: () => <AdminLabelDesigner />,
-      },
       microvista: {
         name: 'Microvista', icon: 'fa-shield-alt', color: 'success', desc: 'The credentials Microvista KYC verification actually uses — view and change them here.',
         real: () => <PlatformCredentialsPanel group="microvista" />,
