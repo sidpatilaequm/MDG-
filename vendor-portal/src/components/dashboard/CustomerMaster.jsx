@@ -82,7 +82,6 @@ export default function CustomerMaster({ onBack }) {
   const [currentReq, setCurrentReq] = useState(null);
   const [activeTab, setActiveTab] = useState('1');
   const [autosaveStatus, setAutosaveStatus] = useState('All changes saved');
-  const [gstImporting, setGstImporting] = useState(false);
   const [gstHighlightFields, setGstHighlightFields] = useState([]);
   const [uploadingDoc, setUploadingDoc] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -400,37 +399,6 @@ export default function CustomerMaster({ onBack }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentReq?.id]);
-
-  // GST Portal File Upload Parser
-  const handleGstFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const formData = new FormData();
-    formData.append('file', file);
-    setGstImporting(true);
-
-    axios.post('/api/customer-master/gst/parse', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
-    })
-      .then(res => {
-        if (res.data?.extracted) {
-          const ext = res.data.extracted;
-          const updated = { ...currentReq, ...ext };
-          setGstHighlightFields(Object.keys(ext));
-          triggerAutosave(updated);
-          setToastMsg('GST file parsed! Matching fields auto-populated and highlighted.');
-          setTimeout(() => setToastMsg(null), 5000);
-        }
-      })
-      .catch(err => {
-        console.error("GST parse error:", err);
-        alert(err.response?.data?.detail || "Failed to parse GST file.");
-      })
-      .finally(() => {
-        setGstImporting(false);
-        e.target.value = '';
-      });
-  };
 
   // Document Upload
   const handleDocUpload = (docType, file) => {
@@ -973,10 +941,9 @@ export default function CustomerMaster({ onBack }) {
         </div>
       </div>
 
-      {/* Main Content + GST Quick Fill Sidebar */}
+      {/* Main Content */}
       <div className="row g-4">
-        {/* Left Form Column (Col 8) */}
-        <div className="col-lg-8">
+        <div className="col-12">
           <div className="card border-0 shadow-sm rounded-3 p-4">
             
             {/* ---------------- TAB 0: DOCUMENTS (step 1) ---------------- */}
@@ -2275,89 +2242,31 @@ export default function CustomerMaster({ onBack }) {
 
           </div>
         </div>
+      </div>
 
-        {/* Right Sidebar: Import from GST portal (Col 4) (Screenshot 4 & 5) */}
-        <div className="col-lg-4">
-          <div className="card border-0 shadow-sm rounded-3 p-4 sticky-top" style={{ top: 90 }}>
-            <h5 className="fw-bold mb-1 text-dark">Import from GST portal</h5>
-            <p className="text-muted small mb-3">
-              Upload what you downloaded from the GST portal. Matching fields fill in automatically and turn yellow so you can check them.
-            </p>
-
-            {/* Drag & Drop Zone */}
-            <div
-              className="border border-2 border-dashed rounded-3 p-4 text-center bg-light"
-              style={{ borderColor: '#DCE3EA', cursor: isEditable ? 'pointer' : 'default' }}
-            >
-              <i className="fas fa-file-invoice text-secondary fa-2x mb-2 d-block opacity-50"></i>
-              <div className="fw-semibold text-dark small mb-1">
-                Drop a file here or click to choose
-              </div>
-              <div className="text-muted text-uppercase" style={{ fontSize: 10, letterSpacing: '0.05em' }}>
-                JSON · XLSX · CSV · PDF (REG-06)
-              </div>
-              {isEditable && (
-                <input
-                  type="file"
-                  id="gst-portal-file-input"
-                  style={{ display: 'none' }}
-                  accept=".json,.pdf"
-                  disabled={gstImporting}
-                  onChange={handleGstFileUpload}
-                />
-              )}
-              {isEditable && (
-                <button
-                  type="button"
-                  className="btn btn-outline-primary btn-sm mt-3 px-3"
-                  onClick={() => document.getElementById('gst-portal-file-input')?.click()}
-                  disabled={gstImporting}
-                >
-                  {gstImporting ? (
-                    <>
-                      <span className="spinner-border spinner-border-sm me-1"></span>
-                      Parsing GST File...
-                    </>
-                  ) : (
-                    <>
-                      <i className="fas fa-upload me-1"></i>Select GST File
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-
-            {/* Legend Indicators */}
-            <div className="d-flex align-items-center gap-3 mt-3 pt-2 small text-muted border-top">
-              <span className="d-flex align-items-center gap-1">
-                <span className="d-inline-block rounded-circle bg-warning" style={{ width: 8, height: 8 }}></span>
-                Filled from GST file
-              </span>
-              <span className="d-flex align-items-center gap-1">
-                <span className="d-inline-block rounded-circle bg-danger" style={{ width: 8, height: 8 }}></span>
-                Needs attention
-              </span>
-            </div>
-
-            {/* SAP Integration Helper */}
-            <div className="mt-4 pt-3 border-top">
-              <h6 className="fw-semibold text-dark small mb-1">SAP Target Roles</h6>
-              <div className="small text-muted mb-2">
-                Creates SAP Business Partner with 2 primary roles:
-              </div>
-              <div className="d-flex flex-column gap-1">
-                <span className="badge bg-light text-dark border text-start p-2">
-                  <span className="fw-bold text-primary">FLCU00</span>: FI Customer (Company Code, Reconciliation Account, Payment Terms)
-                </span>
-                <span className="badge bg-light text-dark border text-start p-2">
-                  <span className="fw-bold text-primary">FLCU01</span>: SD Customer (Sales Org, Distribution Channel, Plant, Incoterms)
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* Stays at the bottom of the screen while the form scrolls (not on phones, where it would cover too much) */}
+      <div
+        className="card border shadow rounded-3 px-3 py-2 mt-3 sticky-lg-bottom d-flex flex-row flex-wrap align-items-center gap-2 small"
+        style={{ bottom: 12 }}
+      >
+        <span className="fw-semibold text-dark me-1">SAP Target Roles</span>
+        <span className="badge bg-light text-dark border text-start text-wrap p-2">
+          <span className="fw-bold text-primary">FLCU00</span>: FI Customer (Company Code, Reconciliation Account, Payment Terms)
+        </span>
+        <span className="badge bg-light text-dark border text-start text-wrap p-2">
+          <span className="fw-bold text-primary">FLCU01</span>: SD Customer (Sales Org, Distribution Channel, Plant, Incoterms)
+        </span>
+        <span className="d-flex align-items-center gap-3 text-muted ms-auto">
+          <span className="d-flex align-items-center gap-1">
+            <span className="d-inline-block rounded-circle bg-warning" style={{ width: 8, height: 8 }}></span>
+            Filled automatically
+          </span>
+          <span className="d-flex align-items-center gap-1">
+            <span className="d-inline-block rounded-circle bg-danger" style={{ width: 8, height: 8 }}></span>
+            Needs attention
+          </span>
+        </span>
       </div>
     </div>
   );
 }
-
