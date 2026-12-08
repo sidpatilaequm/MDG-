@@ -20,16 +20,13 @@ import { useDateRangeFilter, DateRangeFilterControl, sortByDateDesc } from '../c
 // service_entry_sheet, ...) ever sets it, since the API's RequestCreate schema has no such field
 // at all. Falls back to a type-specific summary built from request_metadata (which those
 // submissions do carry) instead of leaving the box blank.
-// Which process a request belongs to, for the employee Requests screen's tabs -- ASN is split
-// out of gate_entry_approval (same detection the Entity Details column already uses) since it's
-// its own thing from an approver's point of view, even though it rides the same workflow.
+// Which process a request belongs to, for the employee Requests screen's tabs. Master data only;
+// anything else still shows under All.
 const PROCESS_TABS = [
-  { key: 'purchase_requisition', label: 'Purchase Requisitions' },
-  { key: 'service_entry_sheet', label: 'Service Entry Sheets' },
-  { key: 'asn', label: 'ASN' },
-  { key: 'gate_entry_approval', label: 'Gate Entry' },
+  { key: 'customer_application', label: 'Customer Applications' },
   { key: 'vendor_registration', label: 'Supplier Onboarding' },
   { key: 'vendor_change_request', label: 'Vendor Change Requests' },
+  { key: 'material_view', label: 'Materials' },
 ];
 
 const processKeyFor = (req) => {
@@ -49,6 +46,7 @@ const entityDetailsFor = (req) => {
   if (m.prId) return `PR: ${m.prId}`;
   if (m.prNumber) return `PR: ${m.prNumber}`;
   if (m.asn_number || m.asnNumber) return `ASN: ${formatAsnNumber(m.asn_number || m.asnNumber)}`;
+  if (req.request_type === 'customer_application') return `${m.customer || 'Customer'} (${m.request_no})`;
   if (req.request_type === 'service_entry_sheet') return `Service PO ${m.poNumber || '—'} — ${m.vendorName || 'vendor'}`;
   if (req.request_type === 'vendor_registration') return m.vendorName ? `${m.vendorName} (Supplier onboarding)` : '';
   if (req.request_type === 'vendor_change_request') return m.vendorName ? `${m.vendorName} (Change request)` : '';

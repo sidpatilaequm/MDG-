@@ -17,8 +17,6 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
   const [workflowRequests, setWorkflowRequests] = useState([]);
   const [dashboardTiles, setDashboardTiles] = useState(null); // null = not loaded yet
   const [dashboardTilesLoadError, setDashboardTilesLoadError] = useState(false);
-  const [employeeCards, setEmployeeCards] = useState(null); // null = not loaded yet
-  const [employeeCardsLoadError, setEmployeeCardsLoadError] = useState(false);
 
   useEffect(() => {
     if (!resolvedIsAdmin) {
@@ -103,43 +101,6 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVendorTileGridRole, selectedCompanyCode]);
-
-  // Which employee dashboard cards are visible — resolved server-side from live Organisation
-  // Configuration (GET /api/employee-dashboard-cards), fetched fresh on every mount rather than
-  // read off AuthContext's orgConfig. AuthContext fetches orgConfig once and never revalidates
-  // across a logout/login in the same tab, so it can go stale between sessions — an admin turning
-  // a stage off, then someone logging out and into an employee account without a full page
-  // reload, still saw the old cards until a manual refresh. Same fetch-with-retry +
-  // revalidate-on-focus shape as the vendor tile fetch above, for the same reason.
-  const isEmployeeCardRole = !resolvedIsAdmin
-    && (role === 'EMPLOYEE' || role === 'PURCHASE_DEPT' || role === 'SUBMITTER' || role === 'APPROVER');
-  useEffect(() => {
-    if (!isEmployeeCardRole) return;
-    let cancelled = false;
-    const fetchEmployeeCards = (attemptsLeft = 3) => {
-      setEmployeeCardsLoadError(false);
-      axios.get('/api/public/employee-dashboard-cards')
-        .then((res) => {
-          if (cancelled) return;
-          setEmployeeCards(new Set(res.data?.cards || []));
-        })
-        .catch(() => {
-          if (cancelled) return;
-          if (attemptsLeft > 0) {
-            setTimeout(() => fetchEmployeeCards(attemptsLeft - 1), 600);
-          } else {
-            setEmployeeCardsLoadError(true);
-          }
-        });
-    };
-    fetchEmployeeCards();
-    const onVisible = () => { if (document.visibilityState === 'visible') fetchEmployeeCards(); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [isEmployeeCardRole]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -247,58 +208,18 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
 
   // Employee Portal Dashboard UI (Old Grid Layout)
   if (role === 'EMPLOYEE' || role === 'PURCHASE_DEPT' || role === 'SUBMITTER' || role === 'APPROVER') {
-    const ALL_CARDS = [
-      { title: "Vendor List", desc: "View and manage vendor profiles", icon: "fa-users", colorClass: "success", route: "vendorList" },
+    // This portal is for master data only. A new card also needs its tab in EMPLOYEE_TABS (DashboardLayout.jsx) and access/catalog.js.
+    const CARDS = [
       { title: "Customer Master", desc: "Customer applications and customer requests", icon: "fa-handshake", colorClass: "info", route: "customer" },
+      { title: "Vendor List", desc: "View and manage vendor profiles", icon: "fa-users", colorClass: "success", route: "vendorList" },
       { title: "Material List", desc: "View all materials and their specifications", icon: "fa-box", colorClass: "primary", route: "material" },
-      { title: "Indent", desc: "Create and track indents", icon: "fa-clipboard-list", colorClass: "info", route: "indent" },
-      { title: "Purchase Requisition", desc: "Track all purchase requisition requests", icon: "fa-file-alt", colorClass: "primary", route: "pr" },
-      { title: "Request for Quotation", desc: "View active RFQs and invite bids", icon: "fa-file-signature", colorClass: "warning", route: "rfq" },
-      { title: "Quotation", desc: "View and compare vendor quotations", icon: "fa-comments-dollar", colorClass: "warning", route: "quotation" },
-      { title: "Purchase Orders", desc: "Track and analyze all purchase orders", icon: "fa-shopping-cart", colorClass: "success", route: "po" },
-      { title: "ASN", desc: "View Advance Shipping Notices", icon: "fa-truck", colorClass: "warning", route: "asn" },
-      { title: "Pre-Clearance", desc: "Verify transport details, documents & forwarder clearance (Step 1)", icon: "fa-file-invoice", colorClass: "info", route: "pre-clearance" },
-      { title: "Import Clearance", desc: "Customs clearance milestones (BOE, duty, OOC & port dispatch)", icon: "fa-ship", colorClass: "primary", route: "import-clearance" },
-      { title: "Gate Entry", desc: "Monitor security gate check-ins and logs", icon: "fa-door-open", colorClass: "info", route: "gate-entry" },
-      { title: "Supervisor Approvals", desc: "Review and approve held gate entries and consignments", icon: "fa-user-shield", colorClass: "warning", route: "supervisor-approvals" },
-      { title: "Material Inward", desc: "Verify and receive incoming material against gate entries", icon: "fa-box-open", colorClass: "success", route: "material-inward" },
-      { title: "Stock", desc: "Manage store inventory and stock levels", icon: "fa-cubes", colorClass: "success", route: "stock" },
-      { title: "Vendor Stock", desc: "Vendors' own reported stock-on-hand, imported from SAP", icon: "fa-warehouse", colorClass: "info", route: "vendor-stock-import" },
-      { title: "Vendor Payment", desc: "Track vendor payments", icon: "fa-wallet", colorClass: "secondary", route: "vendor-payment" },
-      { title: "Vendor Payments", desc: "SAP-reported payment runs, imported from SAP", icon: "fa-money-check-alt", colorClass: "info", route: "vendor-payments-import" },
-      { title: "Vendor Returns", desc: "Manage purchase returns and debit notes", icon: "fa-undo", colorClass: "danger", route: "vendor-returns" },
-      { title: "Vendor Returns (SAP)", desc: "Vendors' own returns, imported from SAP", icon: "fa-undo-alt", colorClass: "info", route: "vendor-returns-import" },
-      { title: "Credit Notes", desc: "Vendor-issued credit notes, imported from SAP", icon: "fa-file-invoice", colorClass: "info", route: "credit-notes-import" },
       { title: "Work Flow Approval", desc: "View and manage pending workflow requests", icon: "fa-check-circle", colorClass: "primary", route: "admin-workflows" },
-      { title: "Dashboards", desc: "Reports published for everyone in your team", icon: "fa-chart-pie", colorClass: "info", route: "dashboards" },
-      { title: "Support Desk", desc: "Work tickets vendors have raised", icon: "fa-headset", colorClass: "danger", route: "support-desk" },
-      { title: "Raise a Ticket", desc: "Tell the admins about an issue, with pictures or documents if it helps", icon: "fa-life-ring", colorClass: "warning", route: "employee-tickets" },
-      { title: "Delegated to Me", desc: "Employee tickets an admin has delegated to you or your group", icon: "fa-user-check", colorClass: "info", route: "employee-tickets-assigned" },
     ];
 
     return (
       <div className="container-fluid py-4 bg-light bg-opacity-50 min-vh-100 fade-in-slide">
         <div className="row g-4">
-          {employeeCardsLoadError ? (
-            <div className="col-12 d-flex flex-column align-items-center gap-2 text-muted text-center py-5">
-              <span>Couldn't load which cards you're approved to see.</span>
-              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => window.location.reload()}>Retry</button>
-            </div>
-          ) : employeeCards === null ? (
-            [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <div key={i} className="col-12 col-sm-6 col-md-4 col-lg-3">
-                <div className="card h-100 shadow-sm border-0 placeholder-glow" style={{ borderRadius: '12px' }}>
-                  <div className="card-body text-center p-4 d-flex flex-column align-items-center">
-                    <div className="rounded-circle bg-light placeholder mb-3" style={{ width: '60px', height: '60px' }}></div>
-                    <span className="placeholder col-8 mb-2" style={{ height: '20px', borderRadius: '4px' }}></span>
-                    <span className="placeholder col-10 mb-4" style={{ height: '14px', borderRadius: '4px' }}></span>
-                    <span className="placeholder col-12 mt-auto" style={{ height: '38px', borderRadius: '50px' }}></span>
-                  </div>
-                </div>
-              </div>
-            ))
-          ) : (
-            ALL_CARDS.filter((card) => (card.route === 'customer' || employeeCards.has(card.route) || ((card.route === 'pre-clearance' || card.route === 'import-clearance') && employeeCards.has('asn'))) && access.canSeeTab(card.route)).map((card, idx) => (
+          {CARDS.filter((card) => access.canSeeTab(card.route)).map((card, idx) => (
               <div key={idx} className="col-12 col-sm-6 col-md-4 col-lg-3">
                 <div className="card h-100 shadow-sm border-0" style={{ borderRadius: '12px' }}>
                   <div className="card-body text-center p-4 d-flex flex-column align-items-center">
@@ -317,8 +238,7 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
                   </div>
                 </div>
               </div>
-            ))
-          )}
+          ))}
         </div>
       </div>
     );

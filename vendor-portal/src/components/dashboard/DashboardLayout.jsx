@@ -46,6 +46,7 @@ import SupportDesk from './SupportDesk';
 import EmployeeTickets from './EmployeeTickets';
 import EmployeeAssignedTickets from './EmployeeAssignedTickets';
 import { useAccess } from '../../access/useAccess';
+import { useAuth } from '../../context/AuthContext';
 
 // Which screen (and its nav params, e.g. { tile: 'services' }) the person was on -- kept in
 // sessionStorage so a refresh lands back where they were instead of bouncing to the dashboard.
@@ -74,6 +75,9 @@ const writeStoredNav = (tab, props) => {
   }
 };
 
+// The only screens employees have here; the purchasing, gate, stock, payment and ticket screens are not part of this portal.
+const EMPLOYEE_TABS = new Set(['dashboard', 'customer', 'vendorList', 'material', 'admin-workflows', 'my-profile']);
+
 const DashboardLayout = () => {
   const getInitialTab = () => readStoredNav()?.tab || 'dashboard';
   const getInitialTabProps = () => readStoredNav()?.props || {};
@@ -81,7 +85,9 @@ const DashboardLayout = () => {
   const [activeTab, setActiveTab] = useState(getInitialTab());
   const [tabProps, setTabProps] = useState(getInitialTabProps());
   const access = useAccess();
-  const tabAllowed = access.canSeeTab(activeTab);
+  const { currentUser } = useAuth();
+  const isEmployee = ['EMPLOYEE', 'PURCHASE_DEPT'].includes(String(currentUser?.role || '').toUpperCase());
+  const tabAllowed = access.canSeeTab(activeTab) && (!isEmployee || EMPLOYEE_TABS.has(activeTab));
 
   // Persists on every change to activeTab/tabProps, not just through navigate() below -- most of
   // this screen's own "back to dashboard" handlers call setActiveTab('dashboard') directly, and

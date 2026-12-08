@@ -25,55 +25,9 @@ export const ACCESS_CATALOG = {
     { key: 'customer', label: 'Customer Master', desc: 'Customer applications and customer requests', actions: [VIEW] },
     { key: 'material', label: 'Material List', desc: 'Materials and their specifications', actions: [VIEW] },
     {
-      key: 'indent', label: 'Indent', desc: 'Create and track indents',
-      actions: [VIEW, { key: 'upload', label: 'Upload indent' }, { key: 'download-po', label: 'Download PO' }],
-    },
-    {
-      key: 'pr', label: 'Purchase Requisition', desc: 'Purchase requisition requests',
-      actions: [VIEW, { key: 'create', label: 'Create PR' }],
-    },
-    {
-      key: 'rfq', label: 'Request for Quotation', desc: 'Active RFQs and vendor bids',
-      actions: [VIEW, { key: 'create', label: 'Create RFQ / invite vendors' }],
-    },
-    {
-      key: 'quotation', label: 'Quotation', desc: 'Vendor quotations and comparison', routes: ['quote-comparison'],
-      actions: [
-        VIEW,
-        { key: 'compare', label: 'Compare quotes' },
-        { key: 'award', label: 'Award quotation' },
-        { key: 'create-po', label: 'Generate PO from awarded quotation' },
-      ],
-    },
-    { key: 'po', label: 'Purchase Orders', desc: 'Track and analyse purchase orders', actions: [VIEW] },
-    { key: 'asn', label: 'ASN', desc: 'Advance Shipping Notices', routes: ['import-clearance', 'pre-clearance'], actions: [VIEW] },
-    {
-      key: 'service-entry', label: 'Service Entry Sheets', desc: "Vendors' service entry sheets for service POs",
-      actions: [VIEW, { key: 'approve', label: 'Approve / Reject' }],
-    },
-    {
-      key: 'gate-entry', label: 'Gate Entry', desc: 'Security gate check-ins and logs',
-      actions: [
-        VIEW,
-        { key: 'scan', label: 'Scan QR' },
-        { key: 'verify', label: 'Check documents and package count' },
-        { key: 'decide', label: 'Allow / Hold / Turn away' },
-        { key: 'print', label: 'Print gate pass' },
-      ],
-    },
-    {
-      key: 'material-inward', label: 'Material Inward', desc: 'Verify and receive material against gate entries',
-      actions: [VIEW, { key: 'verify', label: 'Verify and receive' }],
-    },
-    { key: 'stock', label: 'Stock', desc: 'Store inventory and stock levels', actions: [VIEW] },
-    { key: 'invoice', label: 'Invoice', desc: 'Pending and completed invoices', actions: [VIEW] },
-    { key: 'vendor-payment', label: 'Vendor Payment', desc: 'Vendor payments', actions: [VIEW] },
-    { key: 'vendor-returns', label: 'Vendor Returns', desc: 'Purchase returns and debit notes', actions: [VIEW] },
-    {
       key: 'admin-workflows', label: 'Work Flow Approval', desc: 'Pending workflow requests',
       actions: [VIEW, { key: 'decide', label: 'Approve / Reject' }],
     },
-    { key: 'dashboards', label: 'Dashboards', desc: 'Reports published for the team', actions: [VIEW] },
   ],
   ADMINISTRATOR: [],
   VENDOR: [],
