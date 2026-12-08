@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import FormField from '../common/FormField';
-import { errText, openFile } from '../../utils/portalApi';
+import { errText } from '../../utils/portalApi';
 
 const OUTCOME_COLOR = { Qualified: 'success', 'Qualified with conditions': 'primary', Conditional: 'warning', 'Not qualified': 'danger', 'Do not appoint': 'danger' };
 
@@ -11,7 +11,7 @@ const OUTCOME_COLOR = { Qualified: 'success', 'Qualified with conditions': 'prim
  * finance can fill in their parts of the same request at the same time.
  * `part`: only the 'documents' or only the 'assessment' (questions and scorecard); both when left out.
  */
-export default function CustomerQualification({ request, def: fullDef, editable, uploadingDoc, onUpload, onDeleteDoc, onSaved, onStatus, part, flushers }) {
+export default function CustomerQualification({ request, def: fullDef, editable, uploadingDoc, onUpload, onDeleteDoc, onView, onSaved, onStatus, part, flushers }) {
   const applied = !!request.application; // the customer answered the questions about their own business themselves
   const def = applied ? {
     ...fullDef,
@@ -87,9 +87,8 @@ export default function CustomerQualification({ request, def: fullDef, editable,
             <div className="fw-semibold text-dark small">{d.name} {d.mandatory && <span className="text-danger">*</span>}</div>
             {files.map((f) => (
               <div key={f.id} className="small mt-1">
-                <button type="button" className="btn btn-link btn-sm p-0 text-decoration-none" onClick={() => openFile(`/api/customer-master/requests/${request.id}/documents/${f.id}/file`)}>
-                  <i className="fas fa-file-alt me-1"></i>{f.file_name}
-                </button>
+                <span className="me-2"><i className="fas fa-file-alt me-1 text-muted"></i>{f.file_name}</span>
+                <button type="button" className="btn btn-sm btn-outline-secondary py-0" aria-label={`View ${f.file_name}`} onClick={() => onView({ id: f.id, title: `${d.name}: ${f.file_name}` })}><i className="fas fa-eye me-1"></i>View</button>
                 {editable && (
                   <button type="button" className="btn btn-link btn-sm p-0 ms-2 text-danger" aria-label={`Remove ${f.file_name}`} onClick={() => onDeleteDoc(f.id)}>
                     <i className="fas fa-times"></i>

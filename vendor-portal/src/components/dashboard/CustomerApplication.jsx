@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import axios from 'axios';
-import { errText, openFile } from '../../utils/portalApi';
+import { errText } from '../../utils/portalApi';
 
 const when = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
 /** What the customer answered on the Become a Customer page. Read-only: these are their words, not ours. */
-export function CustomerAnswers({ request, expanded }) {
+export function CustomerAnswers({ request, expanded, onView }) {
   const app = request.application;
   const sections = app.answers || [];
   const [open, setOpen] = useState(() => new Set(expanded ? sections.map((_, i) => i) : [0]));
@@ -28,7 +28,7 @@ export function CustomerAnswers({ request, expanded }) {
                   <dt className="col-md-5 text-muted fw-normal mb-2">{x.q}</dt>
                   <dd className="col-md-7 text-dark mb-2" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {x.files ? x.files.map((f) => (
-                      <button key={f.id} type="button" className="btn btn-link btn-sm p-0 me-2 text-decoration-none" onClick={() => openFile(`/api/customer-master/requests/${request.id}/documents/${f.id}/file`)}><i className="fas fa-file-alt me-1"></i>{f.name}</button>
+                      <button key={f.id} type="button" className="btn btn-link btn-sm p-0 me-2 text-decoration-none" onClick={() => onView({ id: f.id, title: f.name })}><i className="fas fa-eye me-1"></i>{f.name}</button>
                     )) : x.rows ? (
                       <div className="table-responsive">
                         <table className="table table-sm table-bordered mb-0">

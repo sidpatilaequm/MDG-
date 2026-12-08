@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import FormField from '../common/FormField';
 import './customer-review.css';
 import CustomerQualification from './CustomerQualification';
 import { ApplicationBanner, ApplicationDecision, CustomerAnswers } from './CustomerApplication';
-import { downloadFile, openFile } from '../../utils/portalApi';
+import { downloadFile } from '../../utils/portalApi';
+import SecureDocumentViewer from '../common/SecureDocumentViewer';
 
 // Step 1 documents: what we read from each, and friendly names for the fields they fill in.
 const STEP1_DOCS = [
@@ -79,6 +81,7 @@ export default function CustomerMaster({ onBack, reviewId, canDecide = false, on
   const review = !!reviewId;
   const [view, setView] = useState(review ? 'detail' : 'list'); // 'list' | 'detail'
   const [loadError, setLoadError] = useState('');
+  const [viewerDoc, setViewerDoc] = useState(null); // the document open in the viewer
   const [emptyCount, setEmptyCount] = useState(0);
   const reviewBody = useRef(null);
   const qualFlush = useRef({}); // the questionnaire parts save on their own; these save what is still waiting
@@ -512,6 +515,12 @@ export default function CustomerMaster({ onBack, reviewId, canDecide = false, on
   // ===================================================================== //
   const renderModals = () => (
     <>
+      {/* On the page itself, not inside the review dialog, which would limit its size */}
+      {viewerDoc && createPortal(
+        <SecureDocumentViewer show fetchUrl={`/api/customer-master/requests/${currentReq.id}/documents/${viewerDoc.id}/file`} title={viewerDoc.title} onClose={() => setViewerDoc(null)} />,
+        document.body,
+      )}
+
       {/* Toast Alert */}
       {toastMsg && (
         <div className="position-fixed top-0 end-0 p-3" style={{ zIndex: 10900 }}>
@@ -916,6 +925,7 @@ export default function CustomerMaster({ onBack, reviewId, canDecide = false, on
       uploadingDoc={uploadingDoc}
       onUpload={handleDocUpload}
       onDeleteDoc={removeDoc}
+      onView={setViewerDoc}
       onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
       onStatus={setAutosaveStatus}
       flushers={qualFlush}
@@ -965,7 +975,7 @@ export default function CustomerMaster({ onBack, reviewId, canDecide = false, on
                               ) : (
                                 <>
                                   {uploaded && (
-                                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => openFile(`/api/customer-master/requests/${currentReq.id}/documents/${uploaded.id}/file`)}>
+                                    <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setViewerDoc({ id: uploaded.id, title: `${dt.name}: ${uploaded.file_name}` })}>
                                       <i className="fas fa-eye me-1"></i>View
                                     </button>
                                   )}
@@ -1046,7 +1056,7 @@ export default function CustomerMaster({ onBack, reviewId, canDecide = false, on
                   </div>
                 </div>
                 {review && <div className="mt-4">{qualificationPart('documents')}</div>}
-                {application && <div id="rv-answers" className="border-top mt-4 pt-4"><CustomerAnswers expanded={review} key={currentReq.id} request={currentReq} /></div>}
+                {application && <div id="rv-answers" className="border-top mt-4 pt-4"><CustomerAnswers onView={setViewerDoc} expanded={review} key={currentReq.id} request={currentReq} /></div>}
                 {/* Qualification: NDA and contract, questionnaire, scorecard. In the dialog the documents come first and the assessment last. */}
                 {!review && <div className="border-top mt-4 pt-4">{qualificationPart()}</div>}
                 <div className="d-flex justify-content-end mt-4 rv-hide">

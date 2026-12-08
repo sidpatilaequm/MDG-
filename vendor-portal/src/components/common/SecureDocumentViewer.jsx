@@ -11,7 +11,12 @@ const loadPdfjs = () => {
       import('pdfjs-dist'),
       import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
     ]).then(([pdfjsLib, workerUrlModule]) => {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrlModule.default;
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrlModule?.default;
+      return pdfjsLib;
+    }).catch(async (err) => {
+      console.warn('Failed to load local pdfjs worker, falling back to CDN worker:', err);
+      const pdfjsLib = await import('pdfjs-dist');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
       return pdfjsLib;
     });
   }
@@ -129,7 +134,18 @@ const SecureDocumentViewer = ({ show, fetchUrl, file, title, onClose }) => {
         setKind('pdf');
         const [pdfjsLib, arrayBuffer] = await Promise.all([loadPdfjs(), blob.arrayBuffer()]);
         if (cancelled) return;
-        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        let pdf;
+        try {
+          pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        } catch (docErr) {
+          if (String(docErr).includes('worker') || String(docErr).includes('dynamically imported module')) {
+            console.warn('PDF worker failed, retrying with fallback CDN worker...', docErr);
+            pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+            pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+          } else {
+            throw docErr;
+          }
+        }
         if (cancelled) { pdf.destroy(); return; }
         pdfDocRef.current = pdf;
         setNumPages(pdf.numPages);

@@ -31,18 +31,6 @@ const fetchFile = async (url) => {
   return { href: URL.createObjectURL(res.data), name: name ? decodeURIComponent(name) : '' };
 };
 
-export const openFile = async (url) => {
-  const tab = window.open('', '_blank'); // opened before the wait, or the browser blocks it as a pop-up
-  try {
-    const { href } = await fetchFile(url);
-    if (tab) tab.location = href; else window.location.assign(href);
-    setTimeout(() => URL.revokeObjectURL(href), 60000);
-  } catch {
-    tab?.close();
-    window.alert('The file could not be opened. Please try again.');
-  }
-};
-
 export const downloadFile = async (url, fallbackName) => {
   try {
     const { href, name } = await fetchFile(url);

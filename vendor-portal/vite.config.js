@@ -12,6 +12,14 @@ const WORKFLOW_TARGET = `http://localhost:${process.env.WORKFLOW_PORT || 8000}`
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        // nginx doesn't know .mjs and sends it as a download, which stops the PDF viewer's worker. As .js it works.
+        assetFileNames: (info) => `assets/[name]-[hash]${(info.names?.[0] || info.name || '').endsWith('.mjs') ? '.js' : '[extname]'}`,
+      },
+    },
+  },
   server: {
     port: 5173,
     allowedHosts: true,
