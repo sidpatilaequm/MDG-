@@ -316,7 +316,7 @@ const ADMIN_PATH_KEY = 'aequm_admin_path';
 const ADMIN_WF_SUBTAB_KEY = 'aequm_admin_wf_subtab';
 
 export default function AdminLauncher() {
-  const { currentUser, logout, switchToEmployeeView } = useAuth();
+  const { logout, switchToEmployeeView } = useAuth();
   const navigate = useNavigate();
   // Lands back here after the Azure AD admin-consent redirect (a full external round trip, so
   // this component remounts fresh) — jump straight back to Directory (SSO) instead of the home
@@ -360,9 +360,6 @@ export default function AdminLauncher() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
-  const user = currentUser || JSON.parse(localStorage.getItem('user_data') || '{}');
-  const displayName = [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email || 'Admin';
-  const initials = displayName.split(/\s+/).map((s) => s[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AD';
 
   const parts = path ? path.split(':') : [];
   const top = parts[0];
@@ -466,15 +463,6 @@ export default function AdminLauncher() {
           </button>
           <div className="d-flex align-items-center gap-3">
             <span className="d-none d-md-inline text-muted fw-semibold" style={{ fontSize: 13 }}>Admin Portal</span>
-            <div className="d-flex align-items-center gap-2">
-              <div
-                className="rounded-circle d-flex align-items-center justify-content-center text-white fw-bold"
-                style={{ width: 34, height: 34, background: 'var(--oxide)', fontSize: 13 }}
-              >
-                {initials}
-              </div>
-              <span className="fw-semibold text-muted d-none d-sm-inline" style={{ fontSize: 14 }}>{displayName}</span>
-            </div>
             <button type="button" className="btn btn-outline-secondary btn-sm" onClick={logout}>Sign out</button>
           </div>
         </div>
