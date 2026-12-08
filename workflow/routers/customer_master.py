@@ -533,8 +533,8 @@ def create_customer_request(db: Session = Depends(get_db)):
 
     # Create default child company code row
     db.execute(text("""
-        INSERT INTO customer_company_code (request_id, company_code, recon_account, fin_pay_terms, sort_key)
-        VALUES (:req_id, '1000', '140000', 'NT30', '009')
+        INSERT INTO customer_company_code (request_id, company_code, recon_account, fin_pay_terms, sort_key, pay_methods)
+        VALUES (:req_id, '1000', '140000', 'NT30', '009', 'E')
     """), {"req_id": req_id})
 
     # Create default sales area row
@@ -578,6 +578,9 @@ def get_customer_request(id: int, db: Session = Depends(get_db)):
     # Child company code
     comp_row = db.execute(text("SELECT * FROM customer_company_code WHERE request_id = :id"), {"id": id}).mappings().first()
     req_data["company_code_data"] = dict(comp_row) if comp_row else {}
+    # Older requests showed E without saving it. Empty text means someone cleared it on purpose.
+    if req_data["company_code_data"].get("pay_methods") is None:
+        req_data["company_code_data"]["pay_methods"] = "E"
 
     # Child sales area
     sales_row = db.execute(text("SELECT * FROM customer_sales_area WHERE request_id = :id"), {"id": id}).mappings().first()

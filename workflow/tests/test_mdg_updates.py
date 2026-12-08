@@ -253,3 +253,15 @@ def test_questionnaire_matches_the_document():
     left_out = {"A1", "A2", "A3", "A5", "A6", "A7", "A8", "A9", "B28", "D9", "D23", "D34", "D35", "D36"}
     doc = {f"{s}{i}" for s, n in (("A", 16), ("B", 33), ("C", 20), ("D", 39)) for i in range(1, n + 1)}
     assert {k for k in q.QUESTIONS if k[0] != "H"} == doc - left_out
+
+
+def test_payment_method_reaches_the_export(c):
+    rid = c.post("/api/customer-master/requests", headers=EMP).json()["id"]
+    url = f"/api/customer-master/requests/{rid}"
+    zwels = lambda: c.get(f"{url}/export?format=json", headers=EMP).json()["KNB1-ZWELS"]
+    assert sql("SELECT pay_methods FROM customer_company_code WHERE request_id=:i", i=rid)[0]["pay_methods"] == "E" and zwels() == "E"
+    sql("UPDATE customer_company_code SET pay_methods=NULL WHERE request_id=:i", i=rid)  # made before the fix
+    assert zwels() == "E"
+    assert c.put(url, headers=EMP, json={"company_code": {"pay_methods": "", "credit_limit": "500000"}, "general": {"mobile": "9876543210"}}).status_code == 200
+    r = c.get(url, headers=EMP).json()
+    assert zwels() == "" and r["company_code_data"]["credit_limit"] == "500000" and r["mobile"] == "9876543210"

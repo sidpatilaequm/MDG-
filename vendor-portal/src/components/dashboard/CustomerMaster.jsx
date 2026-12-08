@@ -92,6 +92,8 @@ export default function CustomerMaster({ onBack }) {
 
   // Debounced Autosave ref
   const autosaveTimerRef = useRef(null);
+  const unsavedRef = useRef(null); // the request as typed, until a save of it starts
+  const savingRef = useRef(null); // the save on its way, if any
 
   // PIN code auto-fill: the latest request (so an async lookup merges into current edits, not a
   // stale copy), the PIN's localities for the pick list, and the tier we last suggested (so a tier
@@ -237,69 +239,89 @@ export default function CustomerMaster({ onBack }) {
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
     }
-    autosaveTimerRef.current = setTimeout(() => {
-      const payload = {
-        general: {
-          bp_grouping: updated.bp_grouping,
-          bp_category: updated.bp_category,
-          title: updated.title,
-          name1: updated.name1,
-          name2: updated.name2,
-          search_term: updated.search_term,
-          language: updated.language,
-          house_no: updated.house_no,
-          street: updated.street,
-          street2: updated.street2,
-          district: updated.district,
-          city: updated.city,
-          postal_code: updated.postal_code,
-          country: updated.country,
-          region: updated.region,
-          area_tier: updated.area_tier,
-          phone: updated.phone,
-          mobile: updated.mobile,
-          email: updated.email,
-          contact_person: updated.contact_person,
-          tan: updated.tan,
-          bank_branch: updated.bank_branch,
-          gstin: updated.gstin,
-          pan: updated.pan,
-          gst_reg_type: updated.gst_reg_type,
-          gst_status: updated.gst_status,
-          gst_reg_date: updated.gst_reg_date,
-          constitution: updated.constitution,
-          cin: updated.cin,
-          udyam: updated.udyam,
-          msme_type: updated.msme_type,
-          bank_country: updated.bank_country,
-          ifsc: updated.ifsc,
-          bank_acct: updated.bank_acct,
-          acct_holder: updated.acct_holder,
-          bank_name: updated.bank_name
-        },
-        company_code: updated.company_code_data,
-        sales_area: updated.sales_area_data,
-        tax_classifications: updated.tax_classifications
-      };
+    unsavedRef.current = updated;
+    autosaveTimerRef.current = setTimeout(() => saveRequest(updated), 700);
+  };
 
-      axios.put(`/api/customer-master/requests/${updated.id}`, payload)
-        .then(() => {
-          // Re-fetch computed validation issues
-          axios.get(`/api/customer-master/requests/${updated.id}`)
-            .then(res => {
-              setCurrentReq(prev => ({
-                ...prev,
-                validation_issues: res.data.validation_issues,
-                tab_issue_counts: res.data.tab_issue_counts
-              }));
-              setAutosaveStatus('All changes saved');
-            });
-        })
-        .catch(err => {
-          console.error("Autosave failed:", err);
-          setAutosaveStatus('Autosave failed');
-        });
-    }, 700);
+  // Saves now. Resolves to false if it didn't work.
+  const saveRequest = (updated) => {
+    unsavedRef.current = null;
+    const payload = {
+      general: {
+        bp_grouping: updated.bp_grouping,
+        bp_category: updated.bp_category,
+        title: updated.title,
+        name1: updated.name1,
+        name2: updated.name2,
+        search_term: updated.search_term,
+        language: updated.language,
+        house_no: updated.house_no,
+        street: updated.street,
+        street2: updated.street2,
+        district: updated.district,
+        city: updated.city,
+        postal_code: updated.postal_code,
+        country: updated.country,
+        region: updated.region,
+        area_tier: updated.area_tier,
+        phone: updated.phone,
+        mobile: updated.mobile,
+        email: updated.email,
+        contact_person: updated.contact_person,
+        tan: updated.tan,
+        bank_branch: updated.bank_branch,
+        gstin: updated.gstin,
+        pan: updated.pan,
+        gst_reg_type: updated.gst_reg_type,
+        gst_status: updated.gst_status,
+        gst_reg_date: updated.gst_reg_date,
+        constitution: updated.constitution,
+        cin: updated.cin,
+        udyam: updated.udyam,
+        msme_type: updated.msme_type,
+        bank_country: updated.bank_country,
+        ifsc: updated.ifsc,
+        bank_acct: updated.bank_acct,
+        acct_holder: updated.acct_holder,
+        bank_name: updated.bank_name
+      },
+      company_code: updated.company_code_data,
+      sales_area: updated.sales_area_data,
+      tax_classifications: updated.tax_classifications
+    };
+
+    savingRef.current = axios.put(`/api/customer-master/requests/${updated.id}`, payload)
+      .then(() => {
+        // Re-fetch computed validation issues
+        axios.get(`/api/customer-master/requests/${updated.id}`)
+          .then(res => {
+            setCurrentReq(prev => ({
+              ...prev,
+              validation_issues: res.data.validation_issues,
+              tab_issue_counts: res.data.tab_issue_counts
+            }));
+            setAutosaveStatus('All changes saved');
+          });
+        return true;
+      })
+      .catch(err => {
+        console.error("Autosave failed:", err);
+        setAutosaveStatus('Autosave failed');
+        if (!unsavedRef.current) unsavedRef.current = updated;
+        return false;
+      });
+    return savingRef.current;
+  };
+
+  // Saves whatever is still waiting. Needed before anything that reloads the request, or it would be lost.
+  const flushAutosave = async () => {
+    clearTimeout(autosaveTimerRef.current);
+    if (savingRef.current) await savingRef.current;
+    const waiting = unsavedRef.current;
+    if (!waiting || waiting.id !== latestReqRef.current?.id) return true;
+    const ok = await saveRequest(waiting);
+    if (!ok) alert('Your last changes could not be saved. Check your connection and try again.');
+    return ok;
   };
 
   // Field change helper
@@ -403,20 +425,20 @@ export default function CustomerMaster({ onBack }) {
   }, [currentReq?.id]);
 
   // Document Upload
-  const handleDocUpload = (docType, file) => {
+  const handleDocUpload = async (docType, file) => {
     if (!file || !currentReq) return;
-    // A pending autosave would otherwise write the old values back over what the document fills in.
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    setUploadingDoc(docType);
+    // Save what was typed first: a later autosave would write the old values back over what the document fills in.
+    if (!(await flushAutosave())) { setUploadingDoc(null); return; }
     const formData = new FormData();
     formData.append('file', file);
-    setUploadingDoc(docType);
 
     axios.post(`/api/customer-master/requests/${currentReq.id}/documents/${docType}`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     })
       .then(res => {
         // Reload request to get updated documents list and issues
-        axios.get(`/api/customer-master/requests/${currentReq.id}`)
+        return axios.get(`/api/customer-master/requests/${currentReq.id}`)
           .then(r => {
             latestReqRef.current = r.data;
             setCurrentReq(r.data);
@@ -1052,6 +1074,18 @@ export default function CustomerMaster({ onBack }) {
                     );
                   })}
                 </div>
+                {/* The same fields as in General data and Finance, so nobody has to go looking for them. Locked during an upload, which reloads the request. */}
+                <div className="border-top mt-4 pt-4">
+                  <h5 className="fw-bold mb-1 text-dark">Contact and credit</h5>
+                  <p className="text-muted small mb-3">The documents don&apos;t have these. What you enter here also fills General data and Finance.</p>
+                  <div className="row g-3">
+                    <FormField label="Contact person" disabled={!isEditable || !!uploadingDoc} value={currentReq.contact_person} onChange={(v) => handleFieldChange('general', 'contact_person', v)} maxLength={40} />
+                    <FormField label="Mobile" disabled={!isEditable || !!uploadingDoc} value={currentReq.mobile} onChange={(v) => handleFieldChange('general', 'mobile', v)} ph="10-digit mobile" inputMode="tel" />
+                    <FormField label="Phone" disabled={!isEditable || !!uploadingDoc} value={currentReq.phone} onChange={(v) => handleFieldChange('general', 'phone', v)} ph="Landline with STD code" inputMode="tel" />
+                    <FormField label="Email" type="email" disabled={!isEditable || !!uploadingDoc} value={currentReq.email} onChange={(v) => handleFieldChange('general', 'email', v)} ph="accounts@customer.com" />
+                    <FormField label="Credit limit" disabled={!isEditable || !!uploadingDoc} value={currentReq.company_code_data?.credit_limit} onChange={(v) => handleFieldChange('company_code', 'credit_limit', v)} maxLength={16} inputMode="decimal" hint="Amount, digits only" />
+                  </div>
+                </div>
                 {/* Qualification: NDA and contract, questionnaire, scorecard */}
                 {meta?.qualification && currentReq.qualification && (
                   <div className="border-top mt-4 pt-4">
@@ -1062,8 +1096,8 @@ export default function CustomerMaster({ onBack }) {
                       editable={['DRAFT', 'REJECTED', 'SUBMITTED'].includes(currentReq.status)}
                       uploadingDoc={uploadingDoc}
                       onUpload={handleDocUpload}
-                      onDeleteDoc={(docId) => {
-                        if (!window.confirm('Remove this document?')) return;
+                      onDeleteDoc={async (docId) => {
+                        if (!window.confirm('Remove this document?') || !(await flushAutosave())) return;
                         axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
                           .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
                           .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
@@ -1666,7 +1700,7 @@ export default function CustomerMaster({ onBack }) {
                       type="text"
                       className="form-control form-control-sm"
                       placeholder="e.g. E (Electronic), C (Cheque)"
-                      value={currentReq.company_code_data?.pay_methods || 'E'}
+                      value={currentReq.company_code_data?.pay_methods ?? ''}
                       disabled={!isEditable}
                       onChange={(e) => handleFieldChange('company_code', 'pay_methods', e.target.value)}
                     />
