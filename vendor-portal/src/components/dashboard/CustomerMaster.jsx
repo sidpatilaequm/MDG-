@@ -29,8 +29,10 @@ const FIELD_LABELS = {
 };
 
 // The steps in the order they're shown. Ids are fixed (validation messages point at them); the number is the position here.
-const STEPS = [['0', 'Documents'], ['1', 'General data'], ['2', 'Tax & GST'], ['3', 'Finance (company code)'], ['4', 'Sales area'], ['5', 'Bank & documents'], ['7', 'Qualification'], ['6', 'Review & export']];
-const stepNo = (id) => STEPS.findIndex((x) => x[0] === String(id)) + 1;
+const STEPS = [['0', 'Documents & qualification'], ['1', 'General data'], ['2', 'Tax & GST'], ['3', 'Finance (company code)'], ['4', 'Sales area'], ['5', 'Bank & documents'], ['6', 'Review & export']];
+// Messages about the qualification part still come with their own id, 7; it is shown inside the first step.
+const tabOf = (id) => (String(id) === '7' ? '0' : String(id));
+const stepNo = (id) => STEPS.findIndex((x) => x[0] === tabOf(id)) + 1;
 
 // Indian GST State Codes
 const GST_STATES = {
@@ -917,7 +919,7 @@ export default function CustomerMaster({ onBack }) {
       <div className="card border-0 shadow-sm rounded-3 mb-4">
         <div className="card-body p-2 d-flex gap-2 flex-wrap border-bottom">
           {STEPS.map(([id, name], i) => ({ id, label: `${i + 1} ${name}` })).map(tab => {
-            const count = tabCounts[tab.id] || 0;
+            const count = (tabCounts[tab.id] || 0) + (tab.id === '0' ? tabCounts['7'] || 0 : 0);
             const isActive = activeTab === tab.id;
             return (
               <button
@@ -946,7 +948,7 @@ export default function CustomerMaster({ onBack }) {
         <div className="col-12">
           <div className="card border-0 shadow-sm rounded-3 p-4">
             
-            {/* ---------------- TAB 0: DOCUMENTS (step 1) ---------------- */}
+            {/* ---------------- TAB 0: DOCUMENTS, THEN QUALIFICATION (step 1) ---------------- */}
             {activeTab === '0' && (
               <div>
                 <h5 className="fw-bold mb-1 text-dark">Start with the documents</h5>
@@ -1050,6 +1052,28 @@ export default function CustomerMaster({ onBack }) {
                     );
                   })}
                 </div>
+                {/* Qualification: NDA and contract, questionnaire, scorecard */}
+                {meta?.qualification && currentReq.qualification && (
+                  <div className="border-top mt-4 pt-4">
+                    <CustomerQualification
+                      key={currentReq.id}
+                      request={currentReq}
+                      def={meta.qualification}
+                      editable={['DRAFT', 'REJECTED', 'SUBMITTED'].includes(currentReq.status)}
+                      uploadingDoc={uploadingDoc}
+                      onUpload={handleDocUpload}
+                      onDeleteDoc={(docId) => {
+                        if (!window.confirm('Remove this document?')) return;
+                        axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
+                          .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
+                          .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
+                          .catch(() => alert('The document could not be removed.'));
+                      }}
+                      onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
+                      onStatus={setAutosaveStatus}
+                    />
+                  </div>
+                )}
                 <div className="d-flex justify-content-end mt-4">
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('1')}>
                     Next: General data <i className="fas fa-arrow-right ms-1"></i>
@@ -2080,37 +2104,6 @@ export default function CustomerMaster({ onBack }) {
                   <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('4')}>
                     &larr; Sales area
                   </button>
-                  <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('7')}>
-                    Next: Qualification &rarr;
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* ---------------- QUALIFICATION: questionnaire, NDA & contract ---------------- */}
-            {activeTab === '7' && meta?.qualification && currentReq.qualification && (
-              <div>
-                <CustomerQualification
-                  key={currentReq.id}
-                  request={currentReq}
-                  def={meta.qualification}
-                  editable={['DRAFT', 'REJECTED', 'SUBMITTED'].includes(currentReq.status)}
-                  uploadingDoc={uploadingDoc}
-                  onUpload={handleDocUpload}
-                  onDeleteDoc={(docId) => {
-                    if (!window.confirm('Remove this document?')) return;
-                    axios.delete(`/api/customer-master/requests/${currentReq.id}/documents/${docId}`)
-                      .then(() => axios.get(`/api/customer-master/requests/${currentReq.id}`))
-                      .then(r => { latestReqRef.current = r.data; setCurrentReq(r.data); })
-                      .catch(() => alert('The document could not be removed.'));
-                  }}
-                  onSaved={(qualification) => setCurrentReq(prev => ({ ...prev, qualification }))}
-                  onStatus={setAutosaveStatus}
-                />
-                <div className="d-flex justify-content-between mt-4">
-                  <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setActiveTab('5')}>
-                    &larr; Bank & documents
-                  </button>
                   <button type="button" className="btn btn-primary btn-sm px-4" onClick={() => setActiveTab('6')}>
                     Next: Review & export &rarr;
                   </button>
@@ -2139,7 +2132,7 @@ export default function CustomerMaster({ onBack }) {
                           <button
                             type="button"
                             className="btn btn-link btn-sm p-0 ms-2 text-decoration-none"
-                            onClick={() => setActiveTab(iss.tab)}
+                            onClick={() => setActiveTab(tabOf(iss.tab))}
                           >
                             Fix &rarr;
                           </button>

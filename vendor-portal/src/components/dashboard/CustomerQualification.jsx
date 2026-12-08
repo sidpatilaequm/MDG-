@@ -6,7 +6,7 @@ import { errText, openFile } from '../../utils/portalApi';
 const OUTCOME_COLOR = { Qualified: 'success', 'Qualified with conditions': 'primary', Conditional: 'warning', 'Not qualified': 'danger', 'Do not appoint': 'danger' };
 
 /**
- * Last step before review: NDA and contract, the qualification questions the form doesn't already
+ * Second half of the first step, below the documents: NDA and contract, the qualification questions the form doesn't already
  * cover, the document checklist and the scorecard. Only changed answers are sent, so sales and
  * finance can fill in their parts of the same request at the same time.
  */
@@ -150,7 +150,7 @@ export default function CustomerQualification({ request, def, editable, uploadin
 
       {panel('docs', 'E. Supporting documents', `${def.documents.filter((d) => !d.mandatory && docs(d.code).length).length}/${def.documents.filter((d) => !d.mandatory).length} uploaded`, (
         <>
-          <p className="text-muted small">GST, PAN, incorporation, Udyam and cheque are in step 1. You can add several files to one item, for example three years of accounts.</p>
+          <p className="text-muted small">GST, PAN, incorporation, Udyam and cheque are at the top of this step. You can add several files to one item, for example three years of accounts.</p>
           {def.documents.filter((d) => !d.mandatory).map(docRow)}
         </>
       ))}
