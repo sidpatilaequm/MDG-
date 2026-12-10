@@ -439,83 +439,11 @@ const fmtMs = (ms) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
 
 /** Sits in the same row as the status/gauge tiles — a stat card for the ASN API's own speed,
  *  not a state. Click to expand the chart + per-attempt list below the whole tile row. */
-const AsnTimingTile = ({ points, open, onToggle }) => {
-  const has = points && points.length > 0;
-  const avg = has ? Math.round(points.reduce((s, p) => s + p.durationMs, 0) / points.length) : null;
-  return (
-    <div
-      className="card border-0 shadow-sm h-100"
-      style={{ borderLeft: `4px solid ${has ? '#4F7DFF' : '#999'}`, cursor: has ? 'pointer' : 'default' }}
-      onClick={() => has && onToggle()}
-    >
-      <div className="card-body py-3">
-        <div className="d-flex align-items-center justify-content-between mb-1">
-          <span className="fw-semibold small">ASN API speed</span>
-          {has && <span className="text-muted small">{open ? 'Hide' : 'Show'} each</span>}
-        </div>
-        {has ? (
-          <>
-            <div className="fw-bold" style={{ fontSize: 20, color: '#4F7DFF' }}>{fmtMs(avg)} <span className="text-muted fw-normal small">average</span></div>
-            <div className="text-muted small">{points.length} submission{points.length === 1 ? '' : 's'} tracked, last 7 days</div>
-          </>
-        ) : (
-          <div className="text-muted small">No ASN submissions tracked yet</div>
-        )}
-      </div>
-    </div>
-  );
-};
-
-/** How long the ASN API actually took to run, most recent attempts in order — real captured
- *  timing (AsnServiceImpl.createAsn, start to finish), not a synthetic metric. Dots are colored
- *  red for a failed attempt so a slow failure stands out from a slow success. */
-const AsnTimingDetail = ({ points }) => {
-  const chartData = points.map((p, i) => ({ ...p, idx: i }));
-  return (
-    <div className="card border-0 shadow-sm mb-4">
-      <div className="card-body">
-        <div className="fw-semibold small mb-2">How long the ASN API took, most recent submissions</div>
-        <ResponsiveContainer width="100%" height={160}>
-          <LineChart data={chartData} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="idx" tick={false} label={{ value: 'oldest → newest', position: 'insideBottom', offset: -2, fontSize: 11, fill: '#888' }} />
-            <YAxis tickFormatter={fmtMs} tick={{ fontSize: 12 }} width={50} />
-            <Tooltip formatter={(v) => fmtMs(v)} labelFormatter={(_, p) => p?.[0]?.payload?.label || ''} />
-            <Line
-              type="monotone" dataKey="durationMs" stroke="#4F7DFF" strokeWidth={2}
-              dot={(props) => {
-                const { cx, cy, payload, key } = props;
-                return <Dot key={key} cx={cx} cy={cy} r={4} fill={payload.success ? '#4F7DFF' : '#d64545'} stroke="none" />;
-              }}
-              isAnimationActive={false}
-            />
-          </LineChart>
-        </ResponsiveContainer>
-        <div className="table-responsive mt-2">
-          <table className="table table-sm table-hover align-middle mb-0">
-            <thead><tr className="text-muted small"><th>When</th><th>Result</th><th className="text-end">Took</th></tr></thead>
-            <tbody>
-              {[...points].reverse().map((p, i) => (
-                <tr key={i}>
-                  <td className="small">{p.label}</td>
-                  <td className="small">{p.success ? <span className="badge bg-success">Succeeded</span> : <span className="badge bg-danger">Failed</span>}</td>
-                  <td className="text-end small fw-semibold">{fmtMs(p.durationMs)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
-};
-
 const AdminOpsDashboard = ({ onBack }) => {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [asnTimingOpen, setAsnTimingOpen] = useState(false);
   const [tab, setTab] = useState('overview');
 
   const stuckCount = data ? [data.pendingApprovals, data.stalledOnboarding, data.stuckServiceEntrySheets, data.sapPoUploadFailures, data.asnSubmissionFailures, data.emailFailures].reduce((n, p) => n + (p?.count || 0), 0) : 0;
@@ -573,12 +501,8 @@ const AdminOpsDashboard = ({ onBack }) => {
                 <div className="col-12 col-md-6 col-lg-4">
                   <GaugeTile name="Server — Disk space" status={data.serverHealth.diskStatus} message={data.serverHealth.diskMessage} pct={data.serverHealth.diskUsedPct} />
                 </div>
-                <div className="col-12 col-md-6 col-lg-4">
-                  <AsnTimingTile points={data.asnTiming} open={asnTimingOpen} onToggle={() => setAsnTimingOpen((o) => !o)} />
-                </div>
               </div>
 
-              {asnTimingOpen && data.asnTiming?.length > 0 && <AsnTimingDetail points={data.asnTiming} />}
 
           <ServerTrendChart points={data.serverHealthTrend} />
             </>
@@ -604,9 +528,6 @@ const AdminOpsDashboard = ({ onBack }) => {
             <>
           <PanelWithChart panel={data.pendingApprovals} chartTitle="Pending approvals, by how long they've waited" />
           <PanelWithChart panel={data.stalledOnboarding} chartTitle="Stalled onboarding, by how long since it was touched" />
-          <PanelWithChart panel={data.stuckServiceEntrySheets} chartTitle="Stuck service entry sheets, by how long they've waited" />
-          <PanelWithChart panel={data.sapPoUploadFailures} chartTitle="Failed SAP PO uploads, by how long ago" />
-          <PanelWithChart panel={data.asnSubmissionFailures} chartTitle="ASN submission issues, by how long ago" />
           <PanelWithChart panel={data.emailFailures} chartTitle="Failed emails, by how long ago" />
             </>
           )}

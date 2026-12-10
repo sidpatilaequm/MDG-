@@ -74,6 +74,10 @@ export default defineConfig({
         target: WORKFLOW_TARGET,
         changeOrigin: true,
       },
+      '/api/mdg-history': {
+        target: WORKFLOW_TARGET,
+        changeOrigin: true,
+      },
       '/api/customer-apply': {
         target: WORKFLOW_TARGET,
         changeOrigin: true,

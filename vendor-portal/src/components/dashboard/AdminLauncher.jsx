@@ -116,7 +116,7 @@ const MENU = {
       users: { name: 'User Accounts', icon: 'fa-user-cog', color: 'primary', desc: 'People who can sign in, and their role.', ownChrome: true, real: (onBack) => <AdminUsers onBack={onBack} /> },
       roles: { name: 'Roles & Access', icon: 'fa-user-shield', color: 'primary', desc: 'Choose which screens and actions each kind of employee can see.', ownChrome: true, real: (onBack) => <AdminRoles onBack={onBack} /> },
       auditLog: {
-        name: 'Audit Log', icon: 'fa-clipboard-list', color: 'secondary', desc: 'Who changed what on employee and admin accounts.',
+        name: 'Audit Log', icon: 'fa-clipboard-list', color: 'secondary', desc: 'What happened to customers and materials, approvals, account changes and sign-ins.',
         real: () => <AdminAuditLog />
       },
       directory: {
@@ -134,11 +134,11 @@ const MENU = {
         )
       },
       workflows: {
-        name: 'Workflow Templates', icon: 'fa-project-diagram', color: 'primary', desc: 'Approval routes for requisitions, orders and invoices.',
+        name: 'Workflow Templates', icon: 'fa-project-diagram', color: 'primary', desc: 'Approval routes for suppliers, customers and materials.',
         ownChrome: true, real: (onBack, subTab, onNavigate) => <AdminWorkflows subTab={subTab} onNavigate={onNavigate} onBack={onBack} />
       },
-      emails: { name: 'Email Templates', icon: 'fa-envelope', color: 'warning', desc: 'Messages the portal sends to vendors and staff.', real: () => <AdminEmailTemplates /> },
-      questionnaires: { name: 'Questionnaires', icon: 'fa-list-alt', color: 'info', desc: 'Forms vendors fill in at onboarding and audit.', ownChrome: true, real: (onBack) => <Questionnaire onBack={onBack} /> },
+      emails: { name: 'Email Templates', icon: 'fa-envelope', color: 'warning', desc: 'Emails the portal sends to suppliers, customers and staff.', real: () => <AdminEmailTemplates /> },
+      questionnaires: { name: 'Questionnaires', icon: 'fa-list-alt', color: 'info', desc: 'Forms suppliers and customers fill in when they apply.', ownChrome: true, real: (onBack) => <Questionnaire onBack={onBack} /> },
       microvista: {
         name: 'Microvista', icon: 'fa-shield-alt', color: 'success', desc: 'The credentials Microvista KYC verification actually uses — view and change them here.',
         real: () => <PlatformCredentialsPanel group="microvista" />,

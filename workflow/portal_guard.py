@@ -23,7 +23,7 @@ from routers.portal_auth import require_user
 PUBLIC = re.compile(r"/api/(customer-apply/.+|customer-master/meta/?)")
 EMAIL_LINK = re.compile(r"/api/requests/action/[^/]+(/redirect)?/?")  # GET only; the link itself is signed
 CLOSED = re.compile(r"/api/auth/(?!me(/|$)).*")  # WorkFlow's own accounts; the portal signs in through backend_java
-ADMIN = re.compile(r"/api/(users|email-templates|report-schedules)(/.*)?|/api/requests/[^/]+/metadata/?")
+ADMIN = re.compile(r"/api/(users|email-templates|report-schedules|mdg-history)(/.*)?|/api/requests/[^/]+/metadata/?")
 ADMIN_TO_CHANGE = re.compile(r"/api/(workflows|stages)(/.*)?")
 VENDOR = re.compile(r"/api/(vendor|transport|messages|requests|locations|materials|auth/me)(/.*)?")
 

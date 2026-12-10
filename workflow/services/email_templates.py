@@ -145,11 +145,11 @@ def render_email_template(template: "models.EmailTemplate", variables: dict, ton
     v = {**_global_variables(), **(variables or {})}
     tone = _TONES.get(tone_override) or _TONES.get(template.status_strip_tone or "info", _TONES["info"])
 
-    # Mails to customers come from Aequm's customer onboarding, not the supplier portal.
-    logo, portal_name = "ankit-logo.png", "Supplier Portal"
+    # Every mail from this portal is Aequm's; customers see "Customer Onboarding", everyone else the portal's name.
+    logo, portal_name = "aequm-logo.png", "Master Data Portal"
+    v["company_name"] = CUSTOMER_COMPANY_NAME
     if template.process_key == "customer_onboarding":
-        logo, portal_name = "aequm-logo.png", "Customer Onboarding"
-        v["company_name"] = CUSTOMER_COMPANY_NAME
+        portal_name = "Customer Onboarding"
 
     footer = template.footer
     if template.footer_override_reason:
@@ -306,7 +306,7 @@ async def send_triggered_email(
     subject, html_body, text_body = render_email_template(template, variables, tone_override=tone_override)
     
     # Extract sender display name from template.from_address (e.g. "Ankit Aerospace Private Limited <...>")
-    from_name = COMPANY_NAME
+    from_name = CUSTOMER_COMPANY_NAME
     if template.from_address:
         import re
         m = re.match(r"^([^<]+)", template.from_address.strip())

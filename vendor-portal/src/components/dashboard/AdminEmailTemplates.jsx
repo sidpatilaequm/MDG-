@@ -22,7 +22,7 @@ const TONE_OPTIONS = [
 const PROCESS_LABELS = {
   vendor_onboarding: 'Vendor Onboarding',
   vendor_change_request: 'Vendor Change Requests',
-  purchase_requisition: 'Purchase Requisitions',
+  user_management: 'User Accounts',
   customer_onboarding: 'Customer Onboarding',
 };
 
