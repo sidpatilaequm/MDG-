@@ -35,7 +35,7 @@ jobs:
 
       - name: Deploy
         env:
-          SSH_KEY: ${{ secrets.NEXDMDG_SSH_KEY }}
+          SSH_KEY: ${{ secrets.NEXDMDG_SSH_KEY || secrets.HOSTINGER_SSH_KEY }}
         run: |
           if [ -z "$SSH_KEY" ]; then
             echo "::warning::Not deployed: repository secret NEXDMDG_SSH_KEY is not set yet (Settings > Secrets and variables > Actions)."
