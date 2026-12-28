@@ -98,7 +98,12 @@ const blankItem = () => ({
 });
 
 async function apiFetch(path, options = {}) {
-  const res = await fetch(path, options);
+  const token = localStorage.getItem('auth_token');
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(path, { ...options, headers });
   if (!res.ok) {
     let detail = res.statusText;
     try {
