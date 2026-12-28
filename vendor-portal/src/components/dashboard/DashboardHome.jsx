@@ -213,6 +213,7 @@ const DashboardHome = ({ isAdmin, onNavigate }) => {
       { title: "Customer Master", desc: "All customers with their data and documents", icon: "fa-handshake", colorClass: "info", route: "customer" },
       { title: "Vendor List", desc: "View and manage vendor profiles", icon: "fa-users", colorClass: "success", route: "vendorList" },
       { title: "Material List", desc: "View all materials and their specifications", icon: "fa-box", colorClass: "primary", route: "material" },
+      { title: "Bill of Materials", desc: "View and manage bills of materials", icon: "fa-cube", colorClass: "primary", route: "bom" },
       { title: "Work Flow Approval", desc: "Review and approve customer, vendor and material requests", icon: "fa-check-circle", colorClass: "primary", route: "admin-workflows" },
     ];
 

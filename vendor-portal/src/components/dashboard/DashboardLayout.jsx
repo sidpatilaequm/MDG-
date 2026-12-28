@@ -76,7 +76,7 @@ const writeStoredNav = (tab, props) => {
 };
 
 // The only screens employees have here; the purchasing, gate, stock, payment and ticket screens are not part of this portal.
-const EMPLOYEE_TABS = new Set(['dashboard', 'customer', 'vendorList', 'material', 'admin-workflows', 'my-profile']);
+const EMPLOYEE_TABS = new Set(['dashboard', 'customer', 'vendorList', 'material', 'bom', 'admin-workflows', 'my-profile']);
 
 const DashboardLayout = () => {
   const getInitialTab = () => readStoredNav()?.tab || 'dashboard';
