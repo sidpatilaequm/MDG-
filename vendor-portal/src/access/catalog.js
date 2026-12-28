@@ -24,7 +24,6 @@ export const ACCESS_CATALOG = {
     },
     { key: 'customer', label: 'Customer Master', desc: 'Customer applications and customer requests', actions: [VIEW] },
     { key: 'material', label: 'Material List', desc: 'Materials and their specifications', actions: [VIEW] },
-    { key: 'bom', label: 'Bill of Materials', desc: 'Bills of materials and component structures', actions: [VIEW] },
     {
       key: 'admin-workflows', label: 'Work Flow Approval', desc: 'Pending workflow requests',
       actions: [VIEW, { key: 'decide', label: 'Approve / Reject' }],
