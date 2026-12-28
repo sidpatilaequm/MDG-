@@ -29,7 +29,7 @@ class Settings:
     # Rows scoring below this are flagged for review and picked up by a recheck
     review_threshold: int = _int("REVIEW_THRESHOLD", 80)
 
-    data_dir: Path = Path(os.getenv("DATA_DIR", "data"))
+    data_dir: Path = Path(os.getenv("BOM_DATA_DIR", "/opt/workflow/uploads/bom_data"))
 
 
 settings = Settings()
