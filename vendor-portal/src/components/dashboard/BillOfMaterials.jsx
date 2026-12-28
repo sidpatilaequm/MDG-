@@ -13,6 +13,7 @@ export default function BillOfMaterials({ onBack }) {
   // Extract Modal state
   const [showExtractModal, setShowExtractModal] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [extractMode, setExtractMode] = useState('auto');
   const [isExtracting, setIsExtracting] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef(null);
@@ -20,6 +21,9 @@ export default function BillOfMaterials({ onBack }) {
   // Results Modal / View state
   const [showResultsModal, setShowResultsModal] = useState(false);
   const [activeTab, setActiveTab] = useState('bom'); // 'bom' | 'wires' | 'notes'
+  const [v2Result, setV2Result] = useState(null);
+  const [lastExtractedFile, setLastExtractedFile] = useState(null);
+  const [isRechecking, setIsRechecking] = useState(false);
   const [resultsHeader, setResultsHeader] = useState({
     id: null,
     product: '',
@@ -83,6 +87,8 @@ export default function BillOfMaterials({ onBack }) {
         setExtractedItems(d.items || []);
         setWireConnections(d.wire_connections || []);
         setDrawingNotes(d.notes || []);
+        setV2Result(null);
+        setLastExtractedFile(null);
         setActiveTab('bom');
         setShowResultsModal(true);
       }
@@ -119,7 +125,75 @@ export default function BillOfMaterials({ onBack }) {
     }
   };
 
-  // Trigger BOM extraction API with Anthropic AI
+  const flattenV2Items = (items = [], fgCode = '') => {
+    const rows = [];
+    const walk = (list) => {
+      for (const item of list || []) {
+        rows.push({
+          sl_no: rows.length + 1,
+          fg: item.parent_part_number || fgCode || '-',
+          product: item.product || '',
+          product_desc: item.product_description || '',
+          part_number: item.part_number || '-',
+          description: item.item_description || item.product || '',
+          item_desc: item.item_description || '',
+          details: item.confidence_note || item.remarks || (item.level ? `Level ${item.level}` : ''),
+          mfg_part_no: item.mfg_part_number || '-',
+          manufacturer: item.manufacturer || '',
+          website: item.website || '',
+          qty: item.quantity ?? 0,
+          um: item.uom || 'Nos',
+        });
+        if (item.children && item.children.length > 0) {
+          walk(item.children);
+        }
+      }
+    };
+    walk(items);
+    return rows;
+  };
+
+  const applyV2Result = (data, fileName) => {
+    const dd = data.drawing_details || {};
+    const fgCode = dd.drawing_number || 'BOM';
+    const items = flattenV2Items(data.items || [], fgCode);
+    const wires = (data.wiring?.wires || []).map((w, idx) => ({
+      wire_no: w.wire_number || String(idx + 1),
+      circuit_no: w.wire_number || '',
+      size: w.wire_size || (w.iso_mm2 != null ? String(w.iso_mm2) : (w.gauge_awg != null ? `${w.gauge_awg} AWG` : '')),
+      color: w.colour_code || w.colour || '',
+      from_location: w.from_connection || '',
+      from_cavity: w.from_cavity || '',
+      to_location: w.to_connection || '',
+      to_cavity: w.to_cavity || '',
+      wire_type: w.wire_type || data.wiring?.wire_standard || '',
+      shield: w.shielded ? 'Yes' : '-',
+    }));
+    const notes = [
+      ...(data.validation_errors || []).map((e) => `[ERROR] ${e}`),
+      ...(data.warnings || []).map((w) => `[WARN] ${w}`),
+      ...(data.wiring?.wire_summary || []).map(
+        (s) => `Wire Summary: ${s.wire_type || ''} ${s.iso_mm2 ?? ''}mm² (${s.colour || s.colour_code || ''}) - ${s.wire_count} wires, ${s.total_length_m} m`
+      ),
+    ];
+
+    setV2Result(data);
+    setResultsHeader({
+      id: null,
+      product: dd.product_name || dd.drawing_name || 'Extracted BOM',
+      part_number: fgCode,
+      description: dd.product_description || dd.drawing_name || fgCode,
+      model: dd.revision || '',
+      manufacturer: items[0]?.manufacturer || '',
+      file_name: fileName,
+    });
+    setExtractedItems(items);
+    setWireConnections(wires);
+    setDrawingNotes(notes);
+    setActiveTab('bom');
+  };
+
+  // Trigger BOM extraction API with bom-extractor (Anthropic AI)
   const handleExtractBOM = async () => {
     if (!selectedFile) {
       alert('Please select a CAD drawing or PDF document.');
@@ -132,24 +206,13 @@ export default function BillOfMaterials({ onBack }) {
       const formData = new FormData();
       formData.append('file', selectedFile);
 
-      const res = await axios.post('/api/bom/extract', formData, {
+      const res = await axios.post(`/api/bom/v2/extract?mode=${extractMode}`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
 
-      if (res.data && res.data.status === 'success') {
-        setResultsHeader({
-          id: null,
-          product: res.data.product || 'Precharge Harness',
-          part_number: res.data.part_number || 'CA41005402',
-          description: res.data.description || 'Precharge Harness Assembly',
-          model: res.data.model || '',
-          manufacturer: res.data.manufacturer || 'EULER',
-          file_name: res.data.filename || selectedFile.name,
-        });
-        setExtractedItems(res.data.items || []);
-        setWireConnections(res.data.wire_connections || []);
-        setDrawingNotes(res.data.notes || []);
-        setActiveTab('bom');
+      if (res.data && res.data.drawing_details) {
+        setLastExtractedFile(selectedFile);
+        applyV2Result(res.data, selectedFile.name);
         setShowExtractModal(false);
         setShowResultsModal(true);
         setSelectedFile(null);
@@ -161,6 +224,27 @@ export default function BillOfMaterials({ onBack }) {
       alert(err.response?.data?.detail || 'Extraction failed. Please verify your document.');
     } finally {
       setIsExtracting(false);
+    }
+  };
+
+  const handleRecheckFlagged = async () => {
+    if (!lastExtractedFile || !v2Result) return;
+    try {
+      setIsRechecking(true);
+      const formData = new FormData();
+      formData.append('file', lastExtractedFile);
+      formData.append('bom', JSON.stringify(v2Result));
+      const res = await axios.post('/api/bom/v2/recheck', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (res.data && res.data.drawing_details) {
+        applyV2Result(res.data, resultsHeader.file_name || lastExtractedFile.name);
+      }
+    } catch (err) {
+      console.error('Recheck error:', err);
+      alert(err.response?.data?.detail || 'Recheck failed.');
+    } finally {
+      setIsRechecking(false);
     }
   };
 
@@ -281,8 +365,25 @@ export default function BillOfMaterials({ onBack }) {
     }
   };
 
-  // Export current table items to Excel (.xlsx) with 3 sheets matching images 1, 2, 3
-  const handleDownloadExcel = () => {
+  // Export current table items to Excel (.xlsx)
+  const handleDownloadExcel = async () => {
+    if (v2Result) {
+      try {
+        const res = await axios.post('/api/bom/v2/export', v2Result, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([res.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${resultsHeader.part_number || 'BOM'}_BOM.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        return;
+      } catch (err) {
+        console.error('v2 Excel export failed, falling back:', err);
+      }
+    }
+
     const wb = XLSX.utils.book_new();
 
     // Sheet 1: Bill of Material (matching Image 1)
@@ -565,8 +666,24 @@ export default function BillOfMaterials({ onBack }) {
                   </button>
 
                   <p className="text-muted mt-3 mb-0" style={{ fontSize: 11.5 }}>
-                    Supports: PDF drawing, CAD schematic, DWG, DXF, PNG, JPG
+                    Supports: PDF drawing, PNG, JPG, TIFF, BMP, WEBP
                   </p>
+                </div>
+
+                <div className="mt-3 d-flex align-items-center justify-content-between">
+                  <label className="form-label mb-0 fw-semibold text-dark" style={{ fontSize: 13 }}>
+                    Detail Mode:
+                  </label>
+                  <select
+                    className="form-select form-select-sm w-auto"
+                    value={extractMode}
+                    disabled={isExtracting}
+                    onChange={(e) => setExtractMode(e.target.value)}
+                  >
+                    <option value="auto">Auto (recommended)</option>
+                    <option value="standard">Standard (fast, overview only)</option>
+                    <option value="high">High (tile every page, complex model)</option>
+                  </select>
                 </div>
 
                 {/* Selected File Feedback */}
@@ -673,13 +790,29 @@ export default function BillOfMaterials({ onBack }) {
                   className="d-flex align-items-center justify-content-between p-3 mb-3 rounded-2 border"
                   style={{ backgroundColor: '#eff6ff', borderColor: '#bfdbfe', color: '#1e40af' }}
                 >
-                  <div className="d-flex align-items-center gap-2">
+                  <div className="d-flex align-items-center gap-2 flex-wrap">
                     <i className="fas fa-check-circle text-primary fs-5"></i>
                     <span className="fw-semibold" style={{ fontSize: 14 }}>
                       File: {resultsHeader.file_name || 'drawing.pdf'} &bull; {extractedItems.length} BOM Items &bull; {wireConnections.length} Wire Connections &bull; {drawingNotes.length} Notes
                     </span>
+                    {v2Result?.confidence && (
+                      <span className="badge bg-white text-dark border ms-2" style={{ fontSize: 12 }}>
+                        Confidence: {v2Result.confidence.overall}% ({v2Result.confidence.needs_review} to review)
+                      </span>
+                    )}
                   </div>
                   <div className="d-flex gap-2">
+                    {v2Result?.confidence?.needs_review > 0 && lastExtractedFile && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-warning rounded-2 py-1 px-3 fw-semibold"
+                        disabled={isRechecking}
+                        onClick={handleRecheckFlagged}
+                        style={{ fontSize: 12.5 }}
+                      >
+                        {isRechecking ? 'Rechecking...' : `Recheck Flagged (${v2Result.confidence.needs_review})`}
+                      </button>
+                    )}
                     {activeTab === 'bom' && (
                       <button
                         type="button"

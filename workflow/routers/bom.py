@@ -9,11 +9,19 @@ from typing import Any, Dict, List, Optional
 import pypdf
 import requests
 from database import get_db
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from bom_extractor import excel as bom_excel, validation as bom_validation
+from bom_extractor.config import settings as bom_settings
+from bom_extractor.extractor import ExtractionError
+from bom_extractor.preprocess import UnsupportedFile
+from bom_extractor.service import extract_bom as run_extract_bom, recheck_bom as run_recheck_bom
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 router = APIRouter(prefix="/api/bom", tags=["Bill of Materials"])
 
@@ -197,6 +205,65 @@ def delete_bom_record(record_id: int, db: Session = Depends(get_db)):
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _read_v2_upload(file: UploadFile) -> bytes:
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "The uploaded file is empty.")
+    if len(data) > bom_settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, f"File is larger than {bom_settings.max_upload_mb} MB.")
+    return data
+
+
+@router.post("/v2/extract")
+async def extract_bom_v2(
+    file: UploadFile = File(...),
+    mode: str = Query("auto", pattern="^(auto|standard|high)$"),
+):
+    """Extract hierarchical BOM, wiring, wire summary, and confidence scores using bom-extractor."""
+    data = await _read_v2_upload(file)
+    try:
+        return await run_extract_bom(data, file.filename or "upload.pdf", mode=mode)
+    except UnsupportedFile as exc:
+        raise HTTPException(415, str(exc))
+    except ExtractionError as exc:
+        raise HTTPException(502, str(exc))
+
+
+@router.post("/v2/recheck")
+async def recheck_bom_v2(file: UploadFile = File(...), bom: str = Form(...)):
+    """Re-read flagged rows using the stronger model with every page tiled."""
+    data = await _read_v2_upload(file)
+    try:
+        result = json.loads(bom)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "The bom field is not valid JSON.")
+    try:
+        return await run_recheck_bom(data, file.filename or "upload.pdf", result)
+    except UnsupportedFile as exc:
+        raise HTTPException(415, str(exc))
+    except ExtractionError as exc:
+        raise HTTPException(502, str(exc))
+
+
+@router.post("/v2/validate")
+def validate_bom_v2(result: dict = Body(...)):
+    """Recalculate quantities, wire lengths, wire summary, and confidence scores."""
+    return bom_validation.finalise(result)
+
+
+@router.post("/v2/export")
+def export_bom_v2(result: dict = Body(...)):
+    """Export the reviewed BOM & wiring to a 4-sheet Excel workbook."""
+    result = bom_validation.finalise(result)
+    raw_name = (result.get("drawing_details") or {}).get("drawing_number") or "bom"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._") or "bom"
+    return Response(
+        bom_excel.build_workbook(result),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}_BOM.xlsx"'},
+    )
 
 
 def extract_with_anthropic(file_bytes: bytes, filename: str, mime_type: str) -> Optional[Dict[str, Any]]:
