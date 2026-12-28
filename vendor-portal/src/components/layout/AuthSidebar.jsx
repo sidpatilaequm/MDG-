@@ -1,4 +1,5 @@
 import React from 'react';
+import BrandLogo from '../common/BrandLogo';
 
 const AuthSidebar = () => {
   const currentYear = new Date().getFullYear();
@@ -9,21 +10,17 @@ const AuthSidebar = () => {
         {/* Brand Header */}
         <div className="brand-header">
           <div className="brand-logo-container">
-            <img
-              src="/aequm-logo.png"
-              alt="AEQUM Logo"
-              className="brand-logo-img"
-            />
+            <BrandLogo height={34} />
           </div>
           <div className="brand-title-wrap">
-            Aequm India Private Limited
-            <small>Master Data Onboarding Portal</small>
+            Master data onboarding
+            <small>by Aequm India Private Limited</small>
           </div>
         </div>
 
         {/* Hero Title & Subtitle */}
         <h1 id="intro-title">
-          One place to onboard <span style={{ color: '#F2A65A' }}>suppliers, customers, materials and BOMs</span>
+          One place to onboard <span style={{ color: '#FF9000' }}>suppliers, customers, materials and BOMs</span>
         </h1>
         <p className="lead-text">
           Submit, review and approve master data in a single workflow. Approved records are created directly in SAP, with a full audit trail.
@@ -33,7 +30,7 @@ const AuthSidebar = () => {
         <ul className="modules-grid">
           <li>
             <div className="module-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" stroke="#F2A65A">
+              <svg viewBox="0 0 24 24" stroke="#FF9000">
                 <path d="M3 21h18" />
                 <path d="M5 21V8l7-5 7 5v13" />
                 <path d="M9 21v-6h6v6" />
@@ -47,7 +44,7 @@ const AuthSidebar = () => {
 
           <li>
             <div className="module-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" stroke="#F2A65A">
+              <svg viewBox="0 0 24 24" stroke="#FF9000">
                 <circle cx="9" cy="8" r="4" />
                 <path d="M2 21c0-4 3-6 7-6s7 2 7 6" />
                 <path d="M17 11l2 2 4-4" />
@@ -61,7 +58,7 @@ const AuthSidebar = () => {
 
           <li>
             <div className="module-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" stroke="#F2A65A">
+              <svg viewBox="0 0 24 24" stroke="#FF9000">
                 <path d="M21 8l-9-5-9 5v8l9 5 9-5V8z" />
                 <path d="M3 8l9 5 9-5" />
                 <path d="M12 13v8" />
@@ -75,7 +72,7 @@ const AuthSidebar = () => {
 
           <li>
             <div className="module-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" stroke="#F2A65A">
+              <svg viewBox="0 0 24 24" stroke="#FF9000">
                 <rect x="9" y="2" width="6" height="5" rx="1" />
                 <rect x="2" y="17" width="6" height="5" rx="1" />
                 <rect x="16" y="17" width="6" height="5" rx="1" />

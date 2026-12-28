@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import BrandLogo from '../common/BrandLogo';
 import axios from 'axios';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -43,7 +44,7 @@ const Header = ({ onNavigate }) => {
           onClick={() => navigate(currentUser?.role?.toUpperCase() === 'ADMIN' ? '/admin/dashboard' : '/vendor/dashboard')}
           style={{ cursor: 'pointer' }}
         >
-          <img src="/aequm-logo.png" alt="Aequm India Private Limited" style={{ height: 36, width: 'auto' }} />
+          <BrandLogo height={38} />
         </div>
 
         {/* Right side profile info */}

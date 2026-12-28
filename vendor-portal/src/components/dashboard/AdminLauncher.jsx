@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import BrandLogo from '../common/BrandLogo';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
@@ -433,7 +434,7 @@ export default function AdminLauncher() {
       <nav className="navbar navbar-expand-lg navbar-light bg-white border-bottom sticky-top px-4 py-2" style={{ height: 70, zIndex: 1000 }}>
         <div className="container-fluid d-flex justify-content-between align-items-center">
           <button type="button" className="btn p-0 border-0 bg-transparent d-flex align-items-center" onClick={() => goTo('')}>
-            <img src="/aequm-logo.png" alt="Aequm India Private Limited" style={{ height: 36, width: 'auto' }} />
+            <BrandLogo height={38} />
           </button>
           <div className="d-flex align-items-center gap-3">
             <span className="d-none d-md-inline text-muted fw-semibold" style={{ fontSize: 13 }}>Admin Portal</span>

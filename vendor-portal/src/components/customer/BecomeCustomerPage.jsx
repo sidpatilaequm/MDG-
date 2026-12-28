@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import BrandLogo from '../common/BrandLogo';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import '../supplier/supplier-form.css';
@@ -169,7 +170,7 @@ export default function BecomeCustomerPage() {
       <div className="bar">
         <div className="bar-in">
           <div className="brand">
-            <img src="/aequm-logo.png" alt="Aequm India Private Limited" style={{ height: 34, width: 'auto' }} />
+            <BrandLogo height={34} />
             <div>
               <div className="b1">Become a customer</div>
               <div className="b2">Aequm India Private Limited</div>

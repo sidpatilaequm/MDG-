@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import BrandLogo from '../../common/BrandLogo';
 
 // Ported from become-a-supplier/app/become-a-supplier/components/TopBar.tsx
 const TopBar = ({ code, email, savedAt, dirty, submitted, onSave, onBack }) => {
@@ -45,7 +46,7 @@ const TopBar = ({ code, email, savedAt, dirty, submitted, onSave, onBack }) => {
               <i className="fas fa-arrow-left"></i> Back to Vendors
             </button>
           )}
-          <img src="/aequm-logo.png" alt="Aequm India Private Limited" style={{ height: 34, width: 'auto' }} />
+          <BrandLogo height={34} />
           <div>
             <div className="b1">Become a supplier</div>
             <div className="b2">Aequm India Private Limited</div>

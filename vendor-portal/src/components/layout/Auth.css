@@ -1,10 +1,10 @@
 .auth-page {
-  --navy: #14213D;
+  --navy: #2B3990;
   --navy-2: #1F2E52;
   --teal: #0F7B7D;
   --teal-light: #E3F1F1;
   --orange: #D9651E;
-  --amber: #F2A65A;
+  --amber: #FF9000;
   --ink: #1B2335;
   --muted: #5F6673;
   --line: #DCE3EA;
@@ -113,7 +113,7 @@
 }
 
 .intro-panel h1 span {
-  color: #F2A65A !important;
+  color: #FF9000 !important;
 }
 
 .intro-panel p.lead-text {
@@ -162,7 +162,7 @@
 .modules-grid .module-icon svg {
   width: 20px;
   height: 20px;
-  stroke: #F2A65A !important;
+  stroke: #FF9000 !important;
   fill: none;
   stroke-width: 2;
   stroke-linecap: round;
